@@ -104,10 +104,29 @@ class FinkLSSTClient:
             time.sleep(self.cfg.request_delay_seconds - elapsed)
         self._last_request_ts = time.monotonic()
 
+    def _post_with_retry(self, endpoint: str, payload: dict, *, max_retries: int = 3) -> httpx.Response:
+        last_exc: Exception | None = None
+        for attempt in range(max_retries):
+            self._throttle()
+            try:
+                response = self._client.post(f"{self.base_url}{endpoint}", json=payload)
+                if response.status_code in (502, 503, 504) and attempt + 1 < max_retries:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                response.raise_for_status()
+                return response
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt + 1 < max_retries:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError(f"Fink request to {endpoint} failed after {max_retries} attempts.")
+
     def _post_json_df(self, endpoint: str, payload: dict) -> pd.DataFrame:
-        self._throttle()
-        response = self._client.post(f"{self.base_url}{endpoint}", json=payload)
-        response.raise_for_status()
+        response = self._post_with_retry(endpoint, payload)
         if not response.content or response.content.strip() in (b"[]", b"{}", b""):
             return pd.DataFrame()
         return normalize_fink_columns(pd.read_json(io.BytesIO(response.content)))
@@ -164,14 +183,12 @@ class FinkLSSTClient:
         kind: CutoutKind = "Difference",
     ) -> bytes:
         """Download a single 30x30 FITS postage stamp ('Science', 'Template', or 'Difference')."""
-        self._throttle()
         payload = {
             "diaSourceId": str(dia_source_id),
             "kind": kind,
             "output-format": "FITS",
         }
-        response = self._client.post(f"{self.base_url}/api/v1/cutouts", json=payload)
-        response.raise_for_status()
+        response = self._post_with_retry("/api/v1/cutouts", payload)
         return response.content
 
     def download_cutout_triplet(
@@ -206,34 +223,56 @@ class FinkLSSTClient:
         all_fp: list[pd.DataFrame] = []
 
         subset = multiplets_df.head(max_targets)
-        for row in subset.itertuples(index=False):
+        for idx, row in enumerate(subset.itertuples(index=False), start=1):
             lens_id = int(row.lens_source_id)
-            cone = self.conesearch(float(row.ra_center), float(row.dec_center))
+            try:
+                cone = self.conesearch(float(row.ra_center), float(row.dec_center))
+            except Exception:
+                continue
             if cone.empty or "diaObjectId" not in cone.columns:
                 continue
 
             unique_obj_ids = cone["diaObjectId"].dropna().astype(str).unique().tolist()
+            lens_src_frames: list[pd.DataFrame] = []
             for obj_id in unique_obj_ids:
-                src_df = self.fetch_sources(obj_id)
+                try:
+                    src_df = self.fetch_sources(obj_id)
+                except Exception:
+                    src_df = pd.DataFrame()
                 if not src_df.empty:
                     src_df["lens_source_id"] = lens_id
                     all_sources.append(src_df)
+                    lens_src_frames.append(src_df)
 
-                    if download_stamps and stamps_dir is not None and "diaSourceId" in src_df.columns:
-                        rank_col = "snr" if "snr" in src_df.columns else "psfFlux"
-                        top_epochs = (
-                            src_df.assign(_abs_rank=src_df[rank_col].abs())
-                            .sort_values("_abs_rank", ascending=False)
-                            .head(max_stamps_per_target)
-                        )
-                        target_stamp_dir = stamps_dir / str(lens_id)
-                        for sid in top_epochs["diaSourceId"].dropna().astype(str):
-                            self.download_cutout_triplet(sid, target_stamp_dir)
-
-                fp_df = self.fetch_forced_photometry(obj_id)
+                try:
+                    fp_df = self.fetch_forced_photometry(obj_id)
+                except Exception:
+                    fp_df = pd.DataFrame()
                 if not fp_df.empty:
                     fp_df["lens_source_id"] = lens_id
                     all_fp.append(fp_df)
+
+            if download_stamps and stamps_dir is not None and lens_src_frames:
+                combined_src = pd.concat(lens_src_frames, ignore_index=True)
+                if "diaSourceId" in combined_src.columns:
+                    rank_col = "snr" if "snr" in combined_src.columns else "psfFlux"
+                    top_epochs = (
+                        combined_src.assign(_abs_rank=combined_src[rank_col].abs())
+                        .sort_values("_abs_rank", ascending=False)
+                        .drop_duplicates(subset=["diaSourceId"])
+                        .head(max_stamps_per_target)
+                    )
+                    target_stamp_dir = stamps_dir / str(lens_id)
+                    for sid in top_epochs["diaSourceId"].dropna().astype(str):
+                        try:
+                            self.download_cutout_triplet(sid, target_stamp_dir)
+                        except Exception:
+                            continue
+            print(
+                f"[{idx}/{len(subset)}] lens={lens_id} objs={len(unique_obj_ids)} "
+                f"sources={sum(len(f) for f in lens_src_frames)}",
+                flush=True,
+            )
 
         sources_out = pd.concat(all_sources, ignore_index=True) if all_sources else pd.DataFrame()
         fp_out = pd.concat(all_fp, ignore_index=True) if all_fp else pd.DataFrame()

@@ -74,8 +74,8 @@ stamps:
   stretch_percentile_low: 1.0
   stretch_percentile_high: 99.5
   render_dpi: 150
-  # Maximum cutout triplets downloaded per target during initial triage
-  max_stamps_per_target: 3
+  # Maximum cutout triplets downloaded per multiplet target during initial triage
+  max_stamps_per_target: 2
 
 gemini:
   # Current 2026 Google GenAI models (never use legacy gemini-2.5/2.0/1.5)

@@ -6,7 +6,12 @@ import pandas as pd
 import pytest
 
 from gravlens_rubin.config import GaiaConfig, load_config
-from gravlens_rubin.io_gaia import build_gravlens_adql, build_multiplet_summary
+from gravlens_rubin.io_gaia import (
+    RUBIN_DDF_FIELDS,
+    build_gravlens_adql,
+    build_gravlens_redshifts_adql,
+    build_multiplet_summary,
+)
 from gravlens_rubin.io_rubin import build_pitt_google_xmatch_sql, normalize_fink_columns
 
 
@@ -19,11 +24,18 @@ def test_load_config_reads_yaml(tmp_path) -> None:
 
 
 def test_build_gravlens_adql_targets_verified_dr4_tables() -> None:
-    sql = build_gravlens_adql(GaiaConfig(query_limit=250, dec_max_deg=10.0))
+    sql = build_gravlens_adql(
+        GaiaConfig(query_limit=250, dec_max_deg=10.0),
+        fields=RUBIN_DDF_FIELDS,
+        min_hesiod_score=0.5,
+    )
     assert "gaiadr4.grav_lens_component" in sql
-    assert "gaiadr4.grav_lens_redshift" in sql
     assert "hesiod_score_mean" in sql
     assert "TOP 250" in sql
+    assert "ORDER BY" not in sql
+
+    z_sql = build_gravlens_redshifts_adql([101, 202])
+    assert "gaiadr4.grav_lens_redshift" in z_sql
 
 
 def test_build_multiplet_summary_geometry_and_flux_ratio() -> None:

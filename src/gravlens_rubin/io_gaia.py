@@ -10,6 +10,8 @@ Targets the verified Gaia DR4 GravLens schema (arXiv:2612.05683v1):
 from __future__ import annotations
 
 import io
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -49,27 +51,106 @@ GRAVLENS_COMPONENT_COLUMNS = [
 ]
 
 
-def build_gravlens_adql(cfg: GaiaConfig, *, limit: int | None = None) -> str:
-    """Build an ADQL query joining Gaia DR4 GravLens components with spectral/redshift metrics."""
+@dataclass(frozen=True)
+class SkyField:
+    """Named sky box (e.g., Vera C. Rubin Observatory Deep Drilling Field)."""
+
+    name: str
+    ra_deg: float
+    dec_deg: float
+    half_width_deg: float = 1.8
+
+
+# Vera C. Rubin Observatory 5 primary Deep Drilling Fields (LSST DDFs)
+RUBIN_DDF_FIELDS: tuple[SkyField, ...] = (
+    SkyField("ECDFS", 53.125, -27.808, 1.8),
+    SkyField("COSMOS", 150.119, 2.206, 1.8),
+    SkyField("ELAIS-S1", 9.450, -44.000, 1.8),
+    SkyField("XMM-LSS", 35.710, -4.750, 1.8),
+    SkyField("EDFS", 61.240, -48.420, 2.2),
+)
+
+
+def _fields_where_clause(fields: list[SkyField] | tuple[SkyField, ...]) -> str:
+    boxes: list[str] = []
+    for f in fields:
+        cos_dec = max(float(np.cos(np.deg2rad(f.dec_deg))), 0.1)
+        dra = f.half_width_deg / cos_dec
+        ra_min = f.ra_deg - dra
+        ra_max = f.ra_deg + dra
+        dec_min = max(f.dec_deg - f.half_width_deg, -90.0)
+        dec_max = min(f.dec_deg + f.half_width_deg, 90.0)
+        boxes.append(
+            f"(c.ra BETWEEN {ra_min:.4f} AND {ra_max:.4f} "
+            f"AND c.dec BETWEEN {dec_min:.4f} AND {dec_max:.4f})"
+        )
+    return "(" + " OR ".join(boxes) + ")"
+
+
+def build_gravlens_adql(
+    cfg: GaiaConfig,
+    *,
+    limit: int | None = None,
+    fields: list[SkyField] | tuple[SkyField, ...] | None = None,
+    min_hesiod_score: float | None = None,
+    quasars_only: bool = False,
+) -> str:
+    """Build a fast TAP-indexed ADQL query on gaiadr4.grav_lens_component.
+
+    Avoids full-table ORDER BY and upfront multi-million-row JOINs so ESA Gaia DR4 TAP
+    returns within a few seconds; redshift and spectral-similarity tables are joined
+    afterwards via fast indexed `IN (...)` lookups.
+    """
     row_limit = limit if limit is not None else cfg.query_limit
     select_cols = ",\n    ".join(f"c.{col}" for col in GRAVLENS_COMPONENT_COLUMNS)
+    clauses = [
+        f"c.dec BETWEEN {cfg.dec_min_deg:.4f} AND {cfg.dec_max_deg:.4f}",
+        f"c.n_components BETWEEN {int(cfg.min_components)} AND {int(cfg.max_components)}",
+        f"c.g_mag BETWEEN {cfg.g_mag_min:.2f} AND {cfg.g_mag_max:.2f}",
+        f"c.n_obs >= {int(cfg.min_n_obs)}",
+    ]
+    if fields:
+        clauses.append(_fields_where_clause(fields))
+    if min_hesiod_score is not None:
+        clauses.append(f"c.hesiod_score_mean >= {min_hesiod_score:.4f}")
+    if quasars_only:
+        clauses.append("c.is_quasar = 'true'")
+
+    where_sql = "\n  AND ".join(clauses)
     return f"""SELECT TOP {int(row_limit)}
-    {select_cols},
-    z.redshift_qsoc,
-    z.redshift_qsoc_prob,
-    z.redshift_ugc
+    {select_cols}
 FROM gaiadr4.grav_lens_component AS c
-LEFT OUTER JOIN gaiadr4.grav_lens_redshift AS z
-    ON c.source_id = z.source_id
-WHERE c.dec BETWEEN {cfg.dec_min_deg:.4f} AND {cfg.dec_max_deg:.4f}
-  AND c.n_components BETWEEN {int(cfg.min_components)} AND {int(cfg.max_components)}
-  AND c.g_mag BETWEEN {cfg.g_mag_min:.2f} AND {cfg.g_mag_max:.2f}
-  AND c.n_obs >= {int(cfg.min_n_obs)}
-ORDER BY c.lens_source_id, c.component_id"""
+WHERE {where_sql}"""
+
+
+def build_gravlens_by_lens_ids_adql(lens_source_ids: list[int]) -> str:
+    """Fetch ALL sibling components for a set of lens_source_id values."""
+    if not lens_source_ids:
+        raise ValueError("lens_source_ids must be non-empty.")
+    id_list = ", ".join(str(int(sid)) for sid in lens_source_ids)
+    select_cols = ",\n    ".join(GRAVLENS_COMPONENT_COLUMNS)
+    return f"""SELECT
+    {select_cols}
+FROM gaiadr4.grav_lens_component
+WHERE lens_source_id IN ({id_list})"""
+
+
+def build_gravlens_redshifts_adql(source_ids: list[int]) -> str:
+    """Fetch Gaia DR4 GravLens QSOC/UGC redshifts for selected component source_ids."""
+    if not source_ids:
+        raise ValueError("source_ids must be non-empty.")
+    id_list = ", ".join(str(int(sid)) for sid in source_ids)
+    return f"""SELECT
+    source_id,
+    redshift_qsoc,
+    redshift_qsoc_prob,
+    redshift_ugc
+FROM gaiadr4.grav_lens_redshift
+WHERE source_id IN ({id_list})"""
 
 
 def build_gravlens_combination_adql(lens_source_ids: list[int]) -> str:
-    """Build an ADQL query fetching pairwise spectral similarity metrics for selected systems."""
+    """Fetch pairwise BP/RP spectral similarity metrics for selected GravLens systems."""
     if not lens_source_ids:
         raise ValueError("lens_source_ids must be non-empty.")
     id_list = ", ".join(str(int(sid)) for sid in lens_source_ids)
@@ -88,7 +169,7 @@ WHERE lens_source_id IN ({id_list})"""
 
 
 def build_gravlens_observations_adql(lens_source_id: int) -> str:
-    """Build an ADQL query fetching Gaia DR4 2014-2020 transit-level epoch photometry."""
+    """Fetch Gaia DR4 2014-2020 transit-level epoch photometry for one GravLens multiplet."""
     return f"""SELECT
     lens_source_id,
     source_id,
@@ -126,6 +207,7 @@ def build_multiplet_summary(
             columns=[
                 "lens_source_id",
                 "name",
+                "flag",
                 "n_components_observed",
                 "n_components_catalog",
                 "ra_center",
@@ -145,6 +227,7 @@ def build_multiplet_summary(
                 "hesiod_score_max",
                 "any_is_quasar",
                 "redshift_qsoc",
+                "wasserstein_distance_min",
                 "max_sep_arcsec",
             ]
         )
@@ -170,7 +253,6 @@ def build_multiplet_summary(
         sep_ab = float(np.hypot(dra_ab_arcsec, ddec_ab_arcsec))
         pa_ab = float(np.rad2deg(np.arctan2(dra_ab_arcsec, ddec_ab_arcsec)) % 360.0)
 
-        # Maximum separation from primary across all components in the multiplet
         dra_all = (ordered["ra"].to_numpy(dtype=float) - ra_a) * cos_dec * 3600.0
         ddec_all = (ordered["dec"].to_numpy(dtype=float) - dec_a) * 3600.0
         max_sep = float(np.max(np.hypot(dra_all, ddec_all)))
@@ -190,7 +272,6 @@ def build_multiplet_summary(
         else:
             flux_ratio = np.nan
 
-        # Flux-weighted multiplet center (falls back to simple mean)
         weights = ordered["g_flux"].to_numpy(dtype=float)
         if np.all(np.isfinite(weights)) and np.sum(weights) > 0:
             ra_center = float(np.average(ordered["ra"].to_numpy(dtype=float), weights=weights))
@@ -199,14 +280,22 @@ def build_multiplet_summary(
             ra_center = float(ordered["ra"].mean())
             dec_center = float(ordered["dec"].mean())
 
-        hesiod_vals = ordered.get("hesiod_score_mean", pd.Series(dtype=float)).dropna()
-        redshift_vals = ordered.get("redshift_qsoc", pd.Series(dtype=float)).dropna()
-        is_qso_series = ordered.get("is_quasar", pd.Series(dtype=bool)).fillna(False)
+        hesiod_vals = ordered["hesiod_score_mean"].dropna() if "hesiod_score_mean" in ordered else pd.Series(dtype=float)
+        redshift_vals = ordered["redshift_qsoc"].dropna() if "redshift_qsoc" in ordered else pd.Series(dtype=float)
+        wass_vals = (
+            ordered["wasserstein_distance_min"].dropna()
+            if "wasserstein_distance_min" in ordered
+            else pd.Series(dtype=float)
+        )
+        is_qso_series = (
+            ordered["is_quasar"].fillna(False) if "is_quasar" in ordered else pd.Series([False])
+        )
 
         records.append(
             {
                 "lens_source_id": int(lens_id),
                 "name": str(comp_a.get("name", "") or ""),
+                "flag": int(comp_a.get("flag", 0)) if pd.notna(comp_a.get("flag")) else 0,
                 "n_components_observed": int(len(ordered)),
                 "n_components_catalog": int(comp_a.get("n_components", len(ordered))),
                 "ra_center": ra_center,
@@ -228,11 +317,23 @@ def build_multiplet_summary(
                 "hesiod_score_max": float(hesiod_vals.max()) if not hesiod_vals.empty else np.nan,
                 "any_is_quasar": bool(is_qso_series.any()),
                 "redshift_qsoc": float(redshift_vals.iloc[0]) if not redshift_vals.empty else np.nan,
+                "wasserstein_distance_min": float(wass_vals.min()) if not wass_vals.empty else np.nan,
                 "max_sep_arcsec": max_sep,
             }
         )
 
-    return pd.DataFrame(records)
+    out_df = pd.DataFrame(records)
+    if not out_df.empty:
+        out_df = out_df.sort_values(
+            by=["hesiod_score_max", "flag", "g_mag_a"],
+            ascending=[False, False, True],
+            na_position="last",
+        ).reset_index(drop=True)
+    return out_df
+
+
+def _chunked(values: list[int], size: int = 300) -> list[list[int]]:
+    return [values[i : i + size] for i in range(0, len(values), size)]
 
 
 class GaiaGravLensClient:
@@ -256,33 +357,119 @@ class GaiaGravLensClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def run_adql(self, query: str) -> pd.DataFrame:
-        """Execute a synchronous ADQL query against ESA Gaia TAP and return a DataFrame."""
-        response = self._client.post(
-            self.cfg.tap_sync_url,
-            data={
-                "REQUEST": "doQuery",
-                "LANG": "ADQL",
-                "FORMAT": "csv",
-                "QUERY": query,
-            },
-        )
-        response.raise_for_status()
-        text = response.text.strip()
-        if not text:
-            return pd.DataFrame()
-        return pd.read_csv(io.StringIO(text))
+    def run_adql(self, query: str, *, max_retries: int = 3) -> pd.DataFrame:
+        """Execute a synchronous ADQL query against ESA Gaia TAP with transient retry handling."""
+        last_exc: Exception | None = None
+        for attempt in range(max_retries):
+            try:
+                response = self._client.post(
+                    self.cfg.tap_sync_url,
+                    data={
+                        "REQUEST": "doQuery",
+                        "LANG": "ADQL",
+                        "FORMAT": "csv",
+                        "QUERY": query,
+                    },
+                )
+                if response.status_code in (429, 502, 503, 504) and attempt + 1 < max_retries:
+                    time.sleep(2.0 * (attempt + 1))
+                    continue
+                response.raise_for_status()
+                text = response.text.strip()
+                if not text:
+                    return pd.DataFrame()
+                return pd.read_csv(io.StringIO(text))
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt + 1 < max_retries:
+                    time.sleep(2.0 * (attempt + 1))
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError(f"ESA Gaia TAP query failed after {max_retries} attempts.")
+
+    def _enrich_components(
+        self,
+        seed_df: pd.DataFrame,
+        *,
+        expand_siblings: bool = True,
+        fetch_redshifts: bool = True,
+        fetch_combinations: bool = True,
+    ) -> pd.DataFrame:
+        """Expand all sibling components and attach GravLens redshift & spectral similarity."""
+        if seed_df.empty:
+            return seed_df
+
+        lens_ids = sorted(seed_df["lens_source_id"].dropna().astype(int).unique().tolist())
+        if expand_siblings:
+            frames = [
+                self.run_adql(build_gravlens_by_lens_ids_adql(chunk))
+                for chunk in _chunked(lens_ids, 150)
+            ]
+            components_df = pd.concat(frames, ignore_index=True).drop_duplicates(
+                subset=["lens_source_id", "source_id"]
+            )
+        else:
+            components_df = seed_df.copy()
+
+        if fetch_redshifts and not components_df.empty:
+            src_ids = sorted(components_df["source_id"].dropna().astype(int).unique().tolist())
+            z_frames: list[pd.DataFrame] = []
+            for chunk in _chunked(src_ids, 150):
+                try:
+                    z_frames.append(self.run_adql(build_gravlens_redshifts_adql(chunk)))
+                except Exception:
+                    continue
+            z_df = pd.concat(z_frames, ignore_index=True) if z_frames else pd.DataFrame()
+            if not z_df.empty:
+                z_df = z_df.drop_duplicates(subset=["source_id"])
+                components_df = components_df.merge(z_df, on="source_id", how="left")
+
+        if fetch_combinations and not components_df.empty:
+            comb_frames: list[pd.DataFrame] = []
+            for chunk in _chunked(lens_ids, 150):
+                try:
+                    comb_frames.append(self.run_adql(build_gravlens_combination_adql(chunk)))
+                except Exception:
+                    continue
+            comb_df = pd.concat(comb_frames, ignore_index=True) if comb_frames else pd.DataFrame()
+            if not comb_df.empty and "wasserstein_distance" in comb_df.columns:
+                wass = (
+                    comb_df.groupby("lens_source_id", as_index=False)["wasserstein_distance"]
+                    .min()
+                    .rename(columns={"wasserstein_distance": "wasserstein_distance_min"})
+                )
+                components_df = components_df.merge(wass, on="lens_source_id", how="left")
+
+        return components_df
 
     def fetch_candidates(
         self,
         *,
         limit: int | None = None,
+        fields: list[SkyField] | tuple[SkyField, ...] | None = None,
+        min_hesiod_score: float | None = None,
+        quasars_only: bool = False,
+        expand_siblings: bool = True,
         components_out: Path | None = None,
         multiplets_out: Path | None = None,
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
-        """Fetch GravLens components, summarize multiplet geometry, and optionally save Parquet."""
-        query = build_gravlens_adql(self.cfg, limit=limit)
-        components_df = self.run_adql(query)
+        """Fetch GravLens components, enrich with siblings/redshifts/spectra, and summarize."""
+        query = build_gravlens_adql(
+            self.cfg,
+            limit=limit,
+            fields=fields,
+            min_hesiod_score=min_hesiod_score,
+            quasars_only=quasars_only,
+        )
+        seed_df = self.run_adql(query)
+        components_df = self._enrich_components(
+            seed_df,
+            expand_siblings=expand_siblings,
+            fetch_redshifts=True,
+            fetch_combinations=True,
+        )
         multiplets_df = build_multiplet_summary(
             components_df,
             min_separation_arcsec=self.cfg.min_separation_arcsec,

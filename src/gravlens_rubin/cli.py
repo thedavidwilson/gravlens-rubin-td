@@ -16,6 +16,7 @@ from gravlens_rubin.astrometry import (
     associate_alerts_to_components,
     compute_centroid_axis_alignment,
     compute_dcr_diagnostics,
+    tangent_plane_offsets,
 )
 from gravlens_rubin.config import load_config
 from gravlens_rubin.drw_model import (
@@ -24,7 +25,7 @@ from gravlens_rubin.drw_model import (
     simulate_lensed_multiband_lightcurve,
 )
 from gravlens_rubin.gemini_triage import StampDecisionTriager, StampEmbedder, cosine_similarity
-from gravlens_rubin.io_gaia import GaiaGravLensClient
+from gravlens_rubin.io_gaia import RUBIN_DDF_FIELDS, GaiaGravLensClient
 from gravlens_rubin.io_rubin import FinkLSSTClient, build_pitt_google_xmatch_sql
 from gravlens_rubin.stamps import (
     compute_stamp_metrics,
@@ -237,7 +238,16 @@ def smoke_test(
 @app.command("fetch-gaia")
 def fetch_gaia(
     config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
-    limit: Annotated[int | None, typer.Option("--limit", help="Max rows from gaiadr4.grav_lens_component")] = None,
+    limit: Annotated[int | None, typer.Option("--limit", help="Max seed rows from gaiadr4.grav_lens_component")] = None,
+    rubin_ddfs: Annotated[
+        bool, typer.Option("--rubin-ddfs", help="Restrict query to the 5 Rubin Deep Drilling Fields")
+    ] = False,
+    min_hesiod: Annotated[
+        float | None, typer.Option("--min-hesiod", help="Minimum hesiod_score_mean filter")
+    ] = None,
+    quasars_only: Annotated[
+        bool, typer.Option("--quasars-only", help="Require is_quasar = true in GravLens")
+    ] = False,
 ) -> None:
     """Query ESA Gaia DR4 TAP for Southern-sky GravLens candidate multiplets."""
     cfg = load_config(config)
@@ -249,6 +259,9 @@ def fetch_gaia(
     with GaiaGravLensClient(cfg.gaia) as client:
         components_df, multiplets_df = client.fetch_candidates(
             limit=limit,
+            fields=RUBIN_DDF_FIELDS if rubin_ddfs else None,
+            min_hesiod_score=min_hesiod,
+            quasars_only=quasars_only,
             components_out=comp_path,
             multiplets_out=mult_path,
         )
@@ -318,33 +331,79 @@ def fit_delays(
     multiplets_df = pd.read_parquet(mult_path)
     components_df = pd.read_parquet(comp_path)
     sources_df = pd.read_parquet(src_path)
+    fp_path = raw_dir / "rubin_fink_forced_phot.parquet"
+    fp_df = pd.read_parquet(fp_path) if fp_path.exists() else pd.DataFrame()
 
     rows: list[dict] = []
     for row in multiplets_df.itertuples(index=False):
         lens_id = int(row.lens_source_id)
-        sub_src = sources_df[sources_df["lens_source_id"] == lens_id]
-        if len(sub_src) < cfg.drw_model.min_total_epochs:
+        sub_src = sources_df[sources_df["lens_source_id"] == lens_id] if not sources_df.empty else pd.DataFrame()
+        sub_fp = fp_df[fp_df["lens_source_id"] == lens_id] if not fp_df.empty else pd.DataFrame()
+        if len(sub_src) < cfg.drw_model.min_total_epochs and len(sub_fp) < cfg.drw_model.min_total_epochs:
             continue
 
         sub_comps = components_df[components_df["lens_source_id"] == lens_id]
-        assoc = associate_alerts_to_components(
-            sub_src, sub_comps, match_radius_arcsec=cfg.astrometry.component_match_radius_arcsec
+        assoc = (
+            associate_alerts_to_components(
+                sub_src, sub_comps, match_radius_arcsec=cfg.astrometry.component_match_radius_arcsec
+            )
+            if not sub_src.empty
+            else pd.DataFrame()
         )
-        flux_col = "scienceFlux" if "scienceFlux" in assoc.columns and assoc["scienceFlux"].notna().any() else "psfFlux"
-        err_col = "scienceFluxErr" if flux_col == "scienceFlux" else "psfFluxErr"
+        align = (
+            compute_centroid_axis_alignment(
+                assoc,
+                lens_source_id=lens_id,
+                ra_a=float(row.ra_a),
+                dec_a=float(row.dec_a),
+                ra_b=float(row.ra_b),
+                dec_b=float(row.dec_b),
+                match_radius_arcsec=cfg.astrometry.component_match_radius_arcsec,
+                min_epochs=cfg.astrometry.min_epochs_for_alignment,
+            )
+            if not assoc.empty
+            else None
+        )
 
-        lc_all = assoc.rename(
-            columns={
-                "midpointMjdTai": "mjd",
-                flux_col: "flux",
-                err_col: "flux_err",
-                "matched_component_label": "component",
-            }
-        )
-        lc_ab = lc_all[lc_all["component"].isin(["A", "B"])]
+        # Prefer resolved A+B alert series when both Gaia components have detections;
+        # otherwise use the denser 12-month trailing forced photometry for blended-echo DRW.
+        lc_ab = pd.DataFrame()
+        if not assoc.empty:
+            flux_col = "scienceFlux" if "scienceFlux" in assoc.columns and assoc["scienceFlux"].notna().any() else "psfFlux"
+            err_col = "scienceFluxErr" if flux_col == "scienceFlux" else "psfFluxErr"
+            lc_src = assoc.rename(
+                columns={
+                    "midpointMjdTai": "mjd",
+                    flux_col: "flux",
+                    err_col: "flux_err",
+                    "matched_component_label": "component",
+                }
+            )
+            lc_ab = lc_src[lc_src["component"].isin(["A", "B"])].dropna(subset=["mjd", "flux", "flux_err", "band"])
+
+        lc_blend = pd.DataFrame()
+        if not sub_fp.empty and {"midpointMjdTai", "band"}.issubset(sub_fp.columns):
+            f_col = "scienceFlux" if "scienceFlux" in sub_fp.columns and sub_fp["scienceFlux"].notna().any() else "psfFlux"
+            e_col = "scienceFluxErr" if f_col == "scienceFlux" else "psfFluxErr"
+            if f_col in sub_fp.columns and e_col in sub_fp.columns:
+                lc_blend = sub_fp.rename(
+                    columns={"midpointMjdTai": "mjd", f_col: "flux", e_col: "flux_err"}
+                ).dropna(subset=["mjd", "flux", "flux_err", "band"])
+        if len(lc_blend) < cfg.drw_model.min_total_epochs and not assoc.empty:
+            f_col = "scienceFlux" if "scienceFlux" in assoc.columns and assoc["scienceFlux"].notna().any() else "psfFlux"
+            e_col = "scienceFluxErr" if f_col == "scienceFlux" else "psfFluxErr"
+            lc_blend = assoc.rename(
+                columns={"midpointMjdTai": "mjd", f_col: "flux", e_col: "flux_err"}
+            ).dropna(subset=["mjd", "flux", "flux_err", "band"])
 
         try:
-            if lc_ab["component"].nunique() == 2 and len(lc_ab) >= cfg.drw_model.min_total_epochs:
+            if (
+                not lc_ab.empty
+                and lc_ab["component"].nunique() == 2
+                and len(lc_ab) >= cfg.drw_model.min_total_epochs
+                and int((lc_ab["component"] == "A").sum()) >= 4
+                and int((lc_ab["component"] == "B").sum()) >= 4
+            ):
                 res = fit_resolved_multiband_drw(
                     lc_ab,
                     delay_min_days=cfg.drw_model.delay_min_days,
@@ -355,16 +414,21 @@ def fit_delays(
                     microlensing_poly_order=cfg.drw_model.microlensing_poly_order,
                     initial_flux_ratio=float(row.flux_ratio_ba) if pd.notna(row.flux_ratio_ba) else None,
                 )
-            else:
+            elif len(lc_blend) >= cfg.drw_model.min_total_epochs:
                 r_gaia = float(row.flux_ratio_ba) if pd.notna(row.flux_ratio_ba) and row.flux_ratio_ba > 0 else 0.5
+                # Cap extreme high-cadence forced-photometry arrays cleanly for fast laptop CPU GP
+                if len(lc_blend) > 250:
+                    lc_blend = lc_blend.sort_values("mjd").iloc[:: max(len(lc_blend) // 250, 1)]
                 res = fit_blended_echo_drw(
-                    lc_all,
+                    lc_blend,
                     gaia_flux_ratio=min(r_gaia, 1.0),
                     delay_min_days=max(5.0, abs(cfg.drw_model.delay_min_days) * 0.05),
                     delay_max_days=cfg.drw_model.delay_max_days,
                     tau_min_days=cfg.drw_model.tau_min_days,
                     tau_max_days=cfg.drw_model.tau_max_days,
                 )
+            else:
+                continue
         except Exception as exc:
             console.print(f"[yellow]Skipping {lens_id}: {exc}[/yellow]")
             continue
@@ -372,6 +436,7 @@ def fit_delays(
         rows.append(
             {
                 "lens_source_id": lens_id,
+                "name": str(getattr(row, "name", "")),
                 "mode": res.mode,
                 "delay_days": res.delay_days,
                 "delay_err_days": res.delay_err_days,
@@ -380,6 +445,9 @@ def fit_delays(
                 "delta_log_likelihood": res.delta_log_likelihood,
                 "delta_bic": res.delta_bic,
                 "n_epochs": res.n_epochs,
+                "axis_elongation": align.elongation_ratio if align is not None else np.nan,
+                "fraction_near_b": align.fraction_near_b if align is not None else np.nan,
+                "is_axis_aligned": align.is_axis_aligned if align is not None else False,
             }
         )
 
@@ -405,6 +473,12 @@ def triage_stamps(
         console.print(f"[yellow]No *_difference.fits triplets found in {stamps_dir}.[/yellow]")
         raise typer.Exit(code=0)
 
+    raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
+    comp_path = raw_dir / "gaia_gravlens_components.parquet"
+    src_path = raw_dir / "rubin_fink_sources.parquet"
+    components_df = pd.read_parquet(comp_path) if comp_path.exists() else pd.DataFrame()
+    sources_df = pd.read_parquet(src_path) if src_path.exists() else pd.DataFrame()
+
     embedder = StampEmbedder(cfg.gemini, dry_run=dry_run or None)
     triager = StampDecisionTriager(cfg.gemini, dry_run=dry_run or None)
 
@@ -418,14 +492,70 @@ def triage_stamps(
         if not (sci_path.exists() and tpl_path.exists()):
             continue
 
-        target_id = f"{diff_path.parent.name}_{stem}"
+        lens_id_str = diff_path.parent.name
+        target_id = f"{lens_id_str}_{stem}"
         triplet = load_stamp_triplet(
             sci_path, tpl_path, diff_path, pixel_scale_arcsec=cfg.stamps.pixel_scale_arcsec
         )
-        metrics = compute_stamp_metrics(triplet)
+
+        # Overlay exact Gaia DR4 GravLens component positions using FITS WCS when available
+        comp_offsets: dict[str, tuple[float, float]] | None = None
+        comp_sky: dict[str, tuple[float, float]] | None = None
+        extra_meta: dict[str, object] = {}
+        if not components_df.empty and lens_id_str.isdigit():
+            sub_comps = components_df[components_df["lens_source_id"] == int(lens_id_str)].sort_values(
+                by=["g_mag", "g_flux"], ascending=[True, False], na_position="last"
+            )
+            if not sub_comps.empty:
+                ra_c = float(sub_comps["ra"].mean())
+                dec_c = float(sub_comps["dec"].mean())
+                if not sources_df.empty and "diaSourceId" in sources_df.columns:
+                    match_src = sources_df[sources_df["diaSourceId"].astype(str) == stem]
+                    if not match_src.empty:
+                        src_row = match_src.iloc[0]
+                        ra_c = float(src_row["ra"])
+                        dec_c = float(src_row["dec"])
+                        for col in ("band", "snr", "isDipole", "dipoleLength", "extendedness"):
+                            if col in match_src.columns and pd.notna(src_row[col]):
+                                val = src_row[col]
+                                extra_meta[col] = bool(val) if isinstance(val, (bool, np.bool_)) else (
+                                    round(float(val), 3) if isinstance(val, (int, float, np.number)) else str(val)
+                                )
+                dra_arr, ddec_arr = tangent_plane_offsets(
+                    sub_comps["ra"].to_numpy(dtype=float),
+                    sub_comps["dec"].to_numpy(dtype=float),
+                    ra_c,
+                    dec_c,
+                )
+                comp_offsets = {
+                    chr(ord("A") + i): (float(x), float(y))
+                    for i, (x, y) in enumerate(zip(dra_arr, ddec_arr, strict=True))
+                }
+                comp_sky = {
+                    chr(ord("A") + i): (float(r_c), float(d_c))
+                    for i, (r_c, d_c) in enumerate(
+                        zip(
+                            sub_comps["ra"].to_numpy(dtype=float),
+                            sub_comps["dec"].to_numpy(dtype=float),
+                            strict=True,
+                        )
+                    )
+                }
+                extra_meta["gaia_n_components"] = int(len(sub_comps))
+                extra_meta["gaia_name"] = str(sub_comps.iloc[0].get("name", ""))
+
+        metrics = compute_stamp_metrics(
+            triplet,
+            component_offsets_arcsec=comp_offsets,
+            component_sky_coords=comp_sky,
+        )
+        title_name = extra_meta.get("gaia_name") or lens_id_str
+        band_tag = f" [{extra_meta['band']}]" if "band" in extra_meta else ""
         png_bytes = render_stamp_triplet_png(
             triplet,
-            title=f"Target {target_id}",
+            component_offsets_arcsec=comp_offsets,
+            component_sky_coords=comp_sky,
+            title=f"{title_name}{band_tag} — diaSource {stem}",
             out_path=out_dir / f"{target_id}.png",
             p_low=cfg.stamps.stretch_percentile_low,
             p_high=cfg.stamps.stretch_percentile_high,
@@ -436,8 +566,11 @@ def triage_stamps(
             target_id,
             png_bytes,
             {
+                **extra_meta,
                 "peak_snr": round(metrics.peak_snr, 2),
                 "dipole_asymmetry": round(metrics.dipole_asymmetry, 3),
+                "peak_nearest_component": metrics.peak_nearest_component,
+                "peak_offset_from_component_arcsec": round(metrics.peak_offset_from_component_arcsec, 3),
                 "peak_dx_arcsec": round(metrics.peak_dx_arcsec, 3),
                 "peak_dy_arcsec": round(metrics.peak_dy_arcsec, 3),
             },

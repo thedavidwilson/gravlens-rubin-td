@@ -15,11 +15,45 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 
 @dataclass(frozen=True)
+class StampWCS:
+    """Linear tangent-plane WCS extracted from a Rubin FITS cutout header."""
+
+    crpix1: float
+    crpix2: float
+    crval1: float
+    crval2: float
+    pc1_1: float
+    pc1_2: float
+    pc2_1: float
+    pc2_2: float
+    rotpa_deg: float | None = None
+
+    def sky_to_pixel(self, ra_deg: float, dec_deg: float) -> tuple[float, float]:
+        """Project ICRS (ra_deg, dec_deg) onto 0-based image pixel coordinates (x, y)."""
+        cos_dec = float(np.cos(np.deg2rad(self.crval2)))
+        dra = (((ra_deg - self.crval1 + 180.0) % 360.0) - 180.0) * cos_dec
+        ddec = dec_deg - self.crval2
+        pc = np.array([[self.pc1_1, self.pc1_2], [self.pc2_1, self.pc2_2]], dtype=np.float64)
+        dx, dy = np.linalg.solve(pc, np.array([dra, ddec], dtype=np.float64))
+        # FITS CRPIX is 1-based; matplotlib imshow uses 0-based pixel centers
+        return float((self.crpix1 - 1.0) + dx), float((self.crpix2 - 1.0) + dy)
+
+    def pixel_to_sky_offset_arcsec(self, x_pix: float, y_pix: float) -> tuple[float, float]:
+        """Convert 0-based pixel coordinates into (dra_star_arcsec, ddec_arcsec) from CRVAL."""
+        dx = x_pix - (self.crpix1 - 1.0)
+        dy = y_pix - (self.crpix2 - 1.0)
+        dra_deg = self.pc1_1 * dx + self.pc1_2 * dy
+        ddec_deg = self.pc2_1 * dx + self.pc2_2 * dy
+        return float(dra_deg * 3600.0), float(ddec_deg * 3600.0)
+
+
+@dataclass(frozen=True)
 class StampTriplet:
     science: np.ndarray
     template: np.ndarray
     difference: np.ndarray
     pixel_scale_arcsec: float = 0.2
+    wcs: StampWCS | None = None
 
 
 @dataclass(frozen=True)
@@ -34,15 +68,39 @@ class StampMetrics:
     peak_offset_from_component_arcsec: float
 
 
+def _extract_wcs(header: fits.Header) -> StampWCS | None:
+    keys = ("CRPIX1", "CRPIX2", "CRVAL1", "CRVAL2", "PC1_1", "PC1_2", "PC2_1", "PC2_2")
+    if not all(k in header for k in keys):
+        return None
+    cdelt1 = float(header.get("CDELT1", 1.0))
+    cdelt2 = float(header.get("CDELT2", 1.0))
+    return StampWCS(
+        crpix1=float(header["CRPIX1"]),
+        crpix2=float(header["CRPIX2"]),
+        crval1=float(header["CRVAL1"]),
+        crval2=float(header["CRVAL2"]),
+        pc1_1=float(header["PC1_1"]) * cdelt1,
+        pc1_2=float(header["PC1_2"]) * cdelt1,
+        pc2_1=float(header["PC2_1"]) * cdelt2,
+        pc2_2=float(header["PC2_2"]) * cdelt2,
+        rotpa_deg=float(header["ROTPA"]) if "ROTPA" in header else None,
+    )
+
+
 def load_fits_image(path_or_bytes: Path | bytes) -> np.ndarray:
     """Extract the primary 2D image array from a Rubin cutout FITS file or raw bytes."""
+    img, _ = _load_fits_image_and_wcs(path_or_bytes)
+    return img
+
+
+def _load_fits_image_and_wcs(path_or_bytes: Path | bytes) -> tuple[np.ndarray, StampWCS | None]:
     source: Path | io.BytesIO = (
         io.BytesIO(path_or_bytes) if isinstance(path_or_bytes, (bytes, bytearray)) else Path(path_or_bytes)
     )
     with fits.open(source, ignore_missing_simple=True) as hdul:
         for hdu in hdul:
             if hdu.data is not None and np.ndim(hdu.data) == 2:
-                return np.asarray(hdu.data, dtype=np.float64)
+                return np.asarray(hdu.data, dtype=np.float64), _extract_wcs(hdu.header)
     raise ValueError("No 2D image HDU found in FITS cutout.")
 
 
@@ -54,11 +112,21 @@ def load_stamp_triplet(
     pixel_scale_arcsec: float = 0.2,
 ) -> StampTriplet:
     """Load Science, Template, and Difference FITS cutouts into a unified StampTriplet."""
+    sci, wcs_sci = _load_fits_image_and_wcs(science_fits)
+    tpl, _ = _load_fits_image_and_wcs(template_fits)
+    diff, wcs_diff = _load_fits_image_and_wcs(difference_fits)
+    wcs = wcs_diff or wcs_sci
+    scale = pixel_scale_arcsec
+    if wcs is not None:
+        det = abs(wcs.pc1_1 * wcs.pc2_2 - wcs.pc1_2 * wcs.pc2_1)
+        if det > 0:
+            scale = float(np.sqrt(det) * 3600.0)
     return StampTriplet(
-        science=load_fits_image(science_fits),
-        template=load_fits_image(template_fits),
-        difference=load_fits_image(difference_fits),
-        pixel_scale_arcsec=pixel_scale_arcsec,
+        science=sci,
+        template=tpl,
+        difference=diff,
+        pixel_scale_arcsec=scale,
+        wcs=wcs,
     )
 
 
@@ -75,12 +143,12 @@ def compute_stamp_metrics(
     triplet: StampTriplet,
     *,
     component_offsets_arcsec: dict[str, tuple[float, float]] | None = None,
+    component_sky_coords: dict[str, tuple[float, float]] | None = None,
 ) -> StampMetrics:
     """Compute quantitative dipole, SNR, and component-alignment metrics on the difference stamp.
 
-    `component_offsets_arcsec` maps component labels ('A', 'B', ...) to (delta_ra_star, delta_dec)
-    in arcseconds relative to the stamp center (where +East is left, +North is up in standard FITS
-    North-up/East-left orientation, i.e., dx_pix = -dra_star / scale, dy_pix = +ddec / scale).
+    Uses exact FITS WCS (`triplet.wcs` + `component_sky_coords`) when available, falling back
+    to North-up/East-left tangent-plane `component_offsets_arcsec`.
     """
     diff = np.nan_to_num(triplet.difference, nan=0.0)
     ny, nx = diff.shape
@@ -103,13 +171,24 @@ def compute_stamp_metrics(
     # 0 = pure symmetric dipole, 1 = pure single-sign monopole flicker
     dipole_asymmetry = float(abs(pos_sum - neg_sum) / total_abs) if total_abs > 0 else 0.0
 
-    # Standard astronomical orientation: +East = -x_pixel, +North = +y_pixel
-    peak_dra_star = -(px - cx) * triplet.pixel_scale_arcsec
-    peak_ddec = (py - cy) * triplet.pixel_scale_arcsec
+    if triplet.wcs is not None:
+        peak_dra_star, peak_ddec = triplet.wcs.pixel_to_sky_offset_arcsec(float(px), float(py))
+    else:
+        peak_dra_star = -(px - cx) * triplet.pixel_scale_arcsec
+        peak_ddec = (py - cy) * triplet.pixel_scale_arcsec
 
     nearest_label = "NONE"
     nearest_offset = float(np.hypot(peak_dra_star, peak_ddec))
-    if component_offsets_arcsec:
+    if triplet.wcs is not None and component_sky_coords:
+        best_dist = float("inf")
+        for label, (ra_c, dec_c) in component_sky_coords.items():
+            cpx, cpy = triplet.wcs.sky_to_pixel(ra_c, dec_c)
+            dist = float(np.hypot(px - cpx, py - cpy) * triplet.pixel_scale_arcsec)
+            if dist < best_dist:
+                best_dist = dist
+                nearest_label = label
+        nearest_offset = best_dist
+    elif component_offsets_arcsec:
         best_dist = float("inf")
         for label, (comp_dra, comp_ddec) in component_offsets_arcsec.items():
             dist = float(np.hypot(peak_dra_star - comp_dra, peak_ddec - comp_ddec))
@@ -143,7 +222,8 @@ def render_stamp_triplet_png(
     triplet: StampTriplet,
     *,
     component_offsets_arcsec: dict[str, tuple[float, float]] | None = None,
-    title: str = "Rubin 30x30 Cutout Triplet + Gaia DR4 GravLens Geometry",
+    component_sky_coords: dict[str, tuple[float, float]] | None = None,
+    title: str = "Rubin Cutout Triplet + Gaia DR4 GravLens Geometry",
     out_path: Path | None = None,
     p_low: float = 1.0,
     p_high: float = 99.5,
@@ -165,33 +245,47 @@ def render_stamp_triplet_png(
 
     marker_colors = ["#00FFAA", "#FFD166", "#FF5D8F", "#72EFDD", "#F4A261", "#E9C46A"]
 
+    marker_pixels: list[tuple[str, float, float]] = []
+    if triplet.wcs is not None and component_sky_coords:
+        for label, (ra_c, dec_c) in component_sky_coords.items():
+            px, py = triplet.wcs.sky_to_pixel(ra_c, dec_c)
+            marker_pixels.append((label, px, py))
+    elif component_offsets_arcsec:
+        for label, (dra, ddec) in component_offsets_arcsec.items():
+            marker_pixels.append((label, cx - dra / scale, cy + ddec / scale))
+
     for ax, (panel_title, data, cmap, vmin, vmax_p) in zip(axes, panels, strict=True):
         ax.imshow(data, origin="lower", cmap=cmap, vmin=vmin, vmax=vmax_p, interpolation="nearest")
         ax.set_title(panel_title, fontsize=10, fontweight="bold")
+        ax.set_xlim(-0.5, nx - 0.5)
+        ax.set_ylim(-0.5, ny - 0.5)
         ax.set_xticks([])
         ax.set_yticks([])
 
-        if component_offsets_arcsec:
-            for idx, (label, (dra, ddec)) in enumerate(component_offsets_arcsec.items()):
-                px = cx - dra / scale
-                py = cy + ddec / scale
-                color = marker_colors[idx % len(marker_colors)]
-                ax.plot(px, py, marker="+", markersize=9, markeredgewidth=1.6, color=color)
-                ax.text(
-                    px + 1.1,
-                    py + 1.1,
-                    label,
-                    color=color,
-                    fontsize=8,
-                    fontweight="bold",
-                    bbox={"facecolor": "black", "alpha": 0.45, "pad": 0.8, "edgecolor": "none"},
-                )
+        for idx, (label, px, py) in enumerate(marker_pixels):
+            if not (-0.5 <= px <= nx - 0.5 and -0.5 <= py <= ny - 0.5):
+                continue
+            color = marker_colors[idx % len(marker_colors)]
+            ax.plot(px, py, marker="+", markersize=9, markeredgewidth=1.6, color=color)
+            ax.text(
+                min(px + 1.1, nx - 3.0),
+                min(py + 1.1, ny - 3.0),
+                label,
+                color=color,
+                fontsize=8,
+                fontweight="bold",
+                bbox={"facecolor": "black", "alpha": 0.45, "pad": 0.8, "edgecolor": "none"},
+            )
 
-    # 1 arcsec scalebar on Science panel
+    # 1 arcsec scalebar on Science panel + orientation note
     bar_len_px = 1.0 / scale
     axes[0].plot([2.0, 2.0 + bar_len_px], [2.2, 2.2], color="white", lw=2.0)
-    axes[0].text(2.0 + 0.5 * bar_len_px, 3.2, '1.0"', color="white", fontsize=8, ha="center")
-    axes[0].text(nx - 2.0, 2.2, "N↑ E←", color="white", fontsize=7.5, ha="right")
+    axes[0].text(2.0 + 0.5 * bar_len_px, 3.4, '1.0"', color="white", fontsize=8, ha="center")
+    if triplet.wcs is not None and triplet.wcs.rotpa_deg is not None:
+        orient_label = f"ROTPA {triplet.wcs.rotpa_deg:.0f}°"
+    else:
+        orient_label = "N↑ E←"
+    axes[0].text(nx - 2.0, 2.2, orient_label, color="white", fontsize=7.5, ha="right")
 
     fig.suptitle(title, fontsize=11, fontweight="bold")
     fig.tight_layout(rect=[0.0, 0.0, 1.0, 0.92])
