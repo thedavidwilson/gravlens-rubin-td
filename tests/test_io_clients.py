@@ -1,0 +1,80 @@
+"""Tests for Gaia DR4 GravLens TAP and Fink/Pitt-Google Rubin client modules."""
+
+from __future__ import annotations
+
+import pandas as pd
+import pytest
+
+from gravlens_rubin.config import GaiaConfig, load_config
+from gravlens_rubin.io_gaia import build_gravlens_adql, build_multiplet_summary
+from gravlens_rubin.io_rubin import build_pitt_google_xmatch_sql, normalize_fink_columns
+
+
+def test_load_config_reads_yaml(tmp_path) -> None:
+    cfg = load_config("configs/pipeline.yaml", load_env=False)
+    assert cfg.project.name == "gravlens-rubin-td"
+    assert cfg.gemini.embedding_model == "gemini-embedding-2"
+    assert cfg.gemini.decision_model == "gemini-decision-1"
+    assert cfg.gaia.dec_max_deg == 15.0
+
+
+def test_build_gravlens_adql_targets_verified_dr4_tables() -> None:
+    sql = build_gravlens_adql(GaiaConfig(query_limit=250, dec_max_deg=10.0))
+    assert "gaiadr4.grav_lens_component" in sql
+    assert "gaiadr4.grav_lens_redshift" in sql
+    assert "hesiod_score_mean" in sql
+    assert "TOP 250" in sql
+
+
+def test_build_multiplet_summary_geometry_and_flux_ratio() -> None:
+    # Component A at (120.0, -30.0); Component B 1.0" East and 1.0" North -> sep=sqrt(2), PA=45 deg
+    cos_dec = 0.8660254037844387
+    df = pd.DataFrame(
+        [
+            {
+                "lens_source_id": 1001,
+                "source_id": 1,
+                "name": "J0800-3000",
+                "n_components": 2,
+                "component_id": 0,
+                "ra": 120.0,
+                "dec": -30.0,
+                "g_mag": 19.2,
+                "g_flux": 400.0,
+                "hesiod_score_mean": 0.91,
+                "is_quasar": True,
+                "redshift_qsoc": 1.62,
+            },
+            {
+                "lens_source_id": 1001,
+                "source_id": 2,
+                "name": "J0800-3000",
+                "n_components": 2,
+                "component_id": 1,
+                "ra": 120.0 + 1.0 / (3600.0 * cos_dec),
+                "dec": -30.0 + 1.0 / 3600.0,
+                "g_mag": 19.95,
+                "g_flux": 200.0,
+                "hesiod_score_mean": 0.88,
+                "is_quasar": True,
+                "redshift_qsoc": 1.62,
+            },
+        ]
+    )
+    summary = build_multiplet_summary(df)
+    assert len(summary) == 1
+    row = summary.iloc[0]
+    assert row["sep_ab_arcsec"] == pytest.approx(2.0**0.5, rel=1e-3)
+    assert row["pa_ab_deg"] == pytest.approx(45.0, abs=0.1)
+    assert row["flux_ratio_ba"] == pytest.approx(0.5, rel=1e-4)
+    assert bool(row["any_is_quasar"]) is True
+
+
+def test_normalize_fink_columns_and_bq_sql() -> None:
+    raw = pd.DataFrame({"r:diaObjectId": [123], "r:psfFlux": [45.0], "v:separation_degree": [0.0002]})
+    norm = normalize_fink_columns(raw)
+    assert {"diaObjectId", "psfFlux", "separation_degree"} <= set(norm.columns)
+
+    sql = build_pitt_google_xmatch_sql("my-proj.ds.multiplets")
+    assert "pitt-alert-broker.lsst.alerts_v11_1" in sql
+    assert "ST_DWITHIN" in sql

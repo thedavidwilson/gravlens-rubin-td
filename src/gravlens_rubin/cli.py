@@ -1,0 +1,466 @@
+"""Command-line interface for the GravLens DR4 + Rubin Alerts strong-lensing pipeline."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Annotated
+
+import numpy as np
+import pandas as pd
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from gravlens_rubin.astrometry import (
+    associate_alerts_to_components,
+    compute_centroid_axis_alignment,
+    compute_dcr_diagnostics,
+)
+from gravlens_rubin.config import load_config
+from gravlens_rubin.drw_model import (
+    fit_blended_echo_drw,
+    fit_resolved_multiband_drw,
+    simulate_lensed_multiband_lightcurve,
+)
+from gravlens_rubin.gemini_triage import StampDecisionTriager, StampEmbedder, cosine_similarity
+from gravlens_rubin.io_gaia import GaiaGravLensClient
+from gravlens_rubin.io_rubin import FinkLSSTClient, build_pitt_google_xmatch_sql
+from gravlens_rubin.stamps import (
+    compute_stamp_metrics,
+    load_stamp_triplet,
+    render_stamp_triplet_png,
+    synthesize_stamp_triplet_fits,
+)
+
+app = typer.Typer(
+    name="gravlens-rubin",
+    help="Confirming Strongly Lensed Quasars & Time Delays (Gaia DR4 GravLens + Rubin Alerts).",
+    no_args_is_help=True,
+)
+console = Console()
+
+
+@app.command("smoke-test")
+def smoke_test(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    true_delay: Annotated[float, typer.Option(help="Injected true time delay (days)")] = 35.0,
+    live_gemini: Annotated[
+        bool, typer.Option("--live-gemini", help="Call live Gemini API if GEMINI_API_KEY is set")
+    ] = False,
+) -> None:
+    """Run an end-to-end offline verification on a synthetic GravLens DR4 + Rubin lensed quasar."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    out_dir = cfg.resolve_path(cfg.paths.outputs_dir) / "smoke_test"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    console.rule("[bold cyan]GravLens DR4 + Rubin Alerts — End-to-End Smoke Test")
+
+    # 1. Synthetic Gaia DR4 GravLens two-image multiplet in the Southern sky
+    ra_a, dec_a = 150.12340, -25.45670
+    dra_b_arcsec, ddec_b_arcsec = 0.85, 1.05  # sep = 1.35", PA ~ 39 deg
+    ra_b = ra_a + dra_b_arcsec / (3600.0 * np.cos(np.deg2rad(dec_a)))
+    dec_b = dec_a + ddec_b_arcsec / 3600.0
+    components_df = pd.DataFrame(
+        [
+            {"lens_source_id": 9990001, "component_id": 0, "ra": ra_a, "dec": dec_a, "g_mag": 19.6, "g_flux": 240.0},
+            {"lens_source_id": 9990001, "component_id": 1, "ra": ra_b, "dec": dec_b, "g_mag": 20.1, "g_flux": 156.0},
+        ]
+    )
+
+    # 2. Synthetic Rubin alert centroids flickering along A and B + realistic Cerro Pachon transit MJDs
+    rng = np.random.default_rng(cfg.project.random_seed)
+    n_alerts = 30
+    # Sample nighttime transit windows around local sidereal transit (airmass ~ 1.01 - 1.45)
+    # Use sidereal day (0.99726957 d) starting near upper culmination of RA=150.12 deg at Cerro Pachon
+    base_transit_mjd = 60900.785
+    day_offsets = np.sort(rng.choice(np.arange(0, 240), size=n_alerts, replace=False))
+    mjds = base_transit_mjd + day_offsets * 0.99726957 + rng.uniform(-0.10, 0.10, size=n_alerts)
+    bands = rng.choice(["g", "r", "i"], size=n_alerts)
+    is_b = rng.random(size=n_alerts) < 0.45
+    alert_ra = np.where(is_b, ra_b, ra_a) + rng.normal(0.0, 0.04, size=n_alerts) / (
+        3600.0 * np.cos(np.deg2rad(dec_a))
+    )
+    alert_dec = np.where(is_b, dec_b, dec_a) + rng.normal(0.0, 0.04, size=n_alerts) / 3600.0
+    alerts_df = pd.DataFrame({"midpointMjdTai": mjds, "band": bands, "ra": alert_ra, "dec": alert_dec})
+
+    associated = associate_alerts_to_components(
+        alerts_df, components_df, match_radius_arcsec=cfg.astrometry.component_match_radius_arcsec
+    )
+    align = compute_centroid_axis_alignment(
+        associated,
+        lens_source_id=9990001,
+        ra_a=ra_a,
+        dec_a=dec_a,
+        ra_b=ra_b,
+        dec_b=dec_b,
+        match_radius_arcsec=cfg.astrometry.component_match_radius_arcsec,
+        min_epochs=cfg.astrometry.min_epochs_for_alignment,
+    )
+    dcr_results = compute_dcr_diagnostics(
+        associated,
+        ra_ref_deg=ra_a,
+        dec_ref_deg=dec_a,
+        pa_ab_deg=align.pa_ab_deg,
+        site_lat_deg=cfg.rubin.site_lat_deg,
+        site_lon_deg=cfg.rubin.site_lon_deg,
+        site_elevation_m=cfg.rubin.site_elevation_m,
+    )
+
+    # 3. Synthetic multi-band Rubin ugrizy light curves + JAX tinygp DRW time-delay recovery
+    resolved_lc, blended_lc = simulate_lensed_multiband_lightcurve(
+        true_delay_days=true_delay,
+        tau_days=110.0,
+        flux_ratio=0.65,
+        bands=("g", "r", "i"),
+        n_epochs_per_band=45,
+        seed=cfg.project.random_seed,
+    )
+    fit_res = fit_resolved_multiband_drw(
+        resolved_lc,
+        delay_min_days=-80.0,
+        delay_max_days=80.0,
+        delay_grid_steps=161,
+        initial_flux_ratio=0.65,
+    )
+    blend_res = fit_blended_echo_drw(
+        blended_lc,
+        gaia_flux_ratio=0.65,
+        delay_min_days=10.0,
+        delay_max_days=80.0,
+        delay_grid_steps=141,
+    )
+
+    # 4. Synthetic 30x30 FITS Science/Template/Difference stamps (lensed flicker vs. dipole artifact)
+    comp_offsets = {"A": (0.0, 0.0), "B": (dra_b_arcsec, ddec_b_arcsec)}
+    lens_fits = synthesize_stamp_triplet_fits(
+        out_dir / "stamps",
+        stem="lens_flicker_B",
+        component_offsets_arcsec=comp_offsets,
+        flickering_component="B",
+        inject_dipole_artifact=False,
+        seed=cfg.project.random_seed,
+    )
+    artifact_fits = synthesize_stamp_triplet_fits(
+        out_dir / "stamps",
+        stem="dipole_artifact_A",
+        component_offsets_arcsec=comp_offsets,
+        inject_dipole_artifact=True,
+        seed=cfg.project.random_seed + 1,
+    )
+
+    lens_triplet = load_stamp_triplet(lens_fits["science"], lens_fits["template"], lens_fits["difference"])
+    art_triplet = load_stamp_triplet(
+        artifact_fits["science"], artifact_fits["template"], artifact_fits["difference"]
+    )
+    lens_metrics = compute_stamp_metrics(lens_triplet, component_offsets_arcsec=comp_offsets)
+    art_metrics = compute_stamp_metrics(art_triplet, component_offsets_arcsec=comp_offsets)
+
+    lens_png = render_stamp_triplet_png(
+        lens_triplet,
+        component_offsets_arcsec=comp_offsets,
+        title="Synthetic GravLens 9990001 — Off-Center Component B Flicker",
+        out_path=out_dir / "lens_flicker_B_triplet.png",
+    )
+    art_png = render_stamp_triplet_png(
+        art_triplet,
+        component_offsets_arcsec=comp_offsets,
+        title="Synthetic Control — Dipole Subtraction Artifact",
+        out_path=out_dir / "dipole_artifact_A_triplet.png",
+    )
+
+    # 5. Gemini embedding & calibrated decision triage (dry-run unless --live-gemini)
+    dry_run = not live_gemini
+    embedder = StampEmbedder(cfg.gemini, dry_run=dry_run)
+    triager = StampDecisionTriager(cfg.gemini, dry_run=dry_run)
+
+    emb_lens = embedder.embed_png(lens_png)
+    emb_art = embedder.embed_png(art_png)
+    emb_sim = cosine_similarity(emb_lens, emb_art)
+
+    triage_lens = triager.triage_stamp(
+        "synthetic_9990001_B",
+        lens_png,
+        {
+            "peak_snr": round(lens_metrics.peak_snr, 2),
+            "dipole_asymmetry": round(lens_metrics.dipole_asymmetry, 3),
+            "peak_nearest_component": lens_metrics.peak_nearest_component,
+            "peak_offset_from_component_arcsec": round(lens_metrics.peak_offset_from_component_arcsec, 3),
+            "axis_elongation_ratio": round(align.elongation_ratio, 2),
+        },
+    )
+    triage_art = triager.triage_stamp(
+        "synthetic_dipole_ctrl",
+        art_png,
+        {
+            "peak_snr": round(art_metrics.peak_snr, 2),
+            "dipole_asymmetry": round(art_metrics.dipole_asymmetry, 3),
+            "peak_nearest_component": art_metrics.peak_nearest_component,
+            "peak_offset_from_component_arcsec": round(art_metrics.peak_offset_from_component_arcsec, 3),
+        },
+    )
+
+    table = Table(title="End-to-End Smoke Test Diagnostics")
+    table.add_column("Stage", style="cyan")
+    table.add_column("Metric / Result", style="green")
+    table.add_row(
+        "Astrometry Alignment",
+        f"sep={align.sep_ab_arcsec:.2f}\" PA={align.pa_ab_deg:.1f} deg "
+        f"elongation={align.elongation_ratio:.2f} frac_B={align.fraction_near_b:.2f} "
+        f"aligned={align.is_axis_aligned}",
+    )
+    table.add_row("DCR Bands Evaluated", ", ".join(f"{r.band}(n={r.n_epochs}, X={r.mean_airmass:.2f})" for r in dcr_results))
+    table.add_row(
+        "JAX tinygp Resolved DRW",
+        f"true={true_delay:.1f}d -> fit={fit_res.delay_days:.2f} +/- {fit_res.delay_err_days:.2f}d "
+        f"(dBIC={fit_res.delta_bic:.1f})",
+    )
+    table.add_row(
+        "JAX tinygp Blended Echo",
+        f"true={true_delay:.1f}d -> fit={blend_res.delay_days:.2f} +/- {blend_res.delay_err_days:.2f}d "
+        f"(dBIC={blend_res.delta_bic:.1f})",
+    )
+    table.add_row(
+        f"Gemini Embedding ({cfg.gemini.embedding_model})",
+        f"dim={len(emb_lens)} mode={'dry_run' if embedder.dry_run else 'live'} cos_sim(lens, artifact)={emb_sim:.3f}",
+    )
+    table.add_row(
+        f"Gemini Decision ({cfg.gemini.decision_model})",
+        f"lens={triage_lens.disposition} ({triage_lens.morphology_class}) | "
+        f"artifact={triage_art.disposition} ({triage_art.morphology_class})",
+    )
+    console.print(table)
+    console.print(f"[bold]Saved composite PNGs and synthetic FITS to:[/bold] {out_dir}")
+
+
+@app.command("fetch-gaia")
+def fetch_gaia(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    limit: Annotated[int | None, typer.Option("--limit", help="Max rows from gaiadr4.grav_lens_component")] = None,
+) -> None:
+    """Query ESA Gaia DR4 TAP for Southern-sky GravLens candidate multiplets."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
+    comp_path = raw_dir / "gaia_gravlens_components.parquet"
+    mult_path = raw_dir / "gaia_gravlens_multiplets.parquet"
+
+    with GaiaGravLensClient(cfg.gaia) as client:
+        components_df, multiplets_df = client.fetch_candidates(
+            limit=limit,
+            components_out=comp_path,
+            multiplets_out=mult_path,
+        )
+
+    console.print(
+        f"[green]Fetched {len(components_df)} component rows -> {len(multiplets_df)} multiplets.[/green]\n"
+        f"  Components: {comp_path}\n"
+        f"  Multiplets: {mult_path}"
+    )
+
+
+@app.command("match-rubin")
+def match_rubin(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    max_targets: Annotated[int, typer.Option("--max-targets", help="Max multiplets to query in Fink")] = 50,
+    download_stamps: Annotated[
+        bool, typer.Option("--download-stamps", help="Download 30x30 FITS Science/Template/Diff triplets")
+    ] = False,
+) -> None:
+    """Cross-match local Gaia DR4 GravLens multiplets against world-public Fink LSST alerts."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
+    stamps_dir = cfg.resolve_path(cfg.paths.stamps_dir)
+    mult_path = raw_dir / "gaia_gravlens_multiplets.parquet"
+    if not mult_path.exists():
+        raise typer.BadParameter(f"Missing {mult_path}. Run `gravlens-rubin fetch-gaia` first.")
+
+    multiplets_df = pd.read_parquet(mult_path)
+    with FinkLSSTClient(cfg.rubin) as client:
+        sources_df, fp_df = client.match_multiplets(
+            multiplets_df,
+            max_targets=max_targets,
+            download_stamps=download_stamps,
+            stamps_dir=stamps_dir,
+            max_stamps_per_target=cfg.stamps.max_stamps_per_target,
+        )
+
+    src_out = raw_dir / "rubin_fink_sources.parquet"
+    fp_out = raw_dir / "rubin_fink_forced_phot.parquet"
+    sources_df.to_parquet(src_out, index=False)
+    fp_df.to_parquet(fp_out, index=False)
+    console.print(
+        f"[green]Matched {len(sources_df)} Rubin diaSources and {len(fp_df)} forced-photometry rows.[/green]\n"
+        f"  Sources: {src_out}\n"
+        f"  Forced Phot: {fp_out}"
+    )
+
+
+@app.command("fit-delays")
+def fit_delays(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+) -> None:
+    """Fit multi-band JAX tinygp DRW time delays on matched Gaia DR4 + Rubin light curves."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
+    proc_dir = cfg.resolve_path(cfg.paths.processed_dir)
+    mult_path = raw_dir / "gaia_gravlens_multiplets.parquet"
+    comp_path = raw_dir / "gaia_gravlens_components.parquet"
+    src_path = raw_dir / "rubin_fink_sources.parquet"
+
+    for req_path in (mult_path, comp_path, src_path):
+        if not req_path.exists():
+            raise typer.BadParameter(f"Missing {req_path}. Run fetch-gaia and match-rubin first.")
+
+    multiplets_df = pd.read_parquet(mult_path)
+    components_df = pd.read_parquet(comp_path)
+    sources_df = pd.read_parquet(src_path)
+
+    rows: list[dict] = []
+    for row in multiplets_df.itertuples(index=False):
+        lens_id = int(row.lens_source_id)
+        sub_src = sources_df[sources_df["lens_source_id"] == lens_id]
+        if len(sub_src) < cfg.drw_model.min_total_epochs:
+            continue
+
+        sub_comps = components_df[components_df["lens_source_id"] == lens_id]
+        assoc = associate_alerts_to_components(
+            sub_src, sub_comps, match_radius_arcsec=cfg.astrometry.component_match_radius_arcsec
+        )
+        flux_col = "scienceFlux" if "scienceFlux" in assoc.columns and assoc["scienceFlux"].notna().any() else "psfFlux"
+        err_col = "scienceFluxErr" if flux_col == "scienceFlux" else "psfFluxErr"
+
+        lc_all = assoc.rename(
+            columns={
+                "midpointMjdTai": "mjd",
+                flux_col: "flux",
+                err_col: "flux_err",
+                "matched_component_label": "component",
+            }
+        )
+        lc_ab = lc_all[lc_all["component"].isin(["A", "B"])]
+
+        try:
+            if lc_ab["component"].nunique() == 2 and len(lc_ab) >= cfg.drw_model.min_total_epochs:
+                res = fit_resolved_multiband_drw(
+                    lc_ab,
+                    delay_min_days=cfg.drw_model.delay_min_days,
+                    delay_max_days=cfg.drw_model.delay_max_days,
+                    delay_grid_steps=cfg.drw_model.delay_grid_steps,
+                    tau_min_days=cfg.drw_model.tau_min_days,
+                    tau_max_days=cfg.drw_model.tau_max_days,
+                    microlensing_poly_order=cfg.drw_model.microlensing_poly_order,
+                    initial_flux_ratio=float(row.flux_ratio_ba) if pd.notna(row.flux_ratio_ba) else None,
+                )
+            else:
+                r_gaia = float(row.flux_ratio_ba) if pd.notna(row.flux_ratio_ba) and row.flux_ratio_ba > 0 else 0.5
+                res = fit_blended_echo_drw(
+                    lc_all,
+                    gaia_flux_ratio=min(r_gaia, 1.0),
+                    delay_min_days=max(5.0, abs(cfg.drw_model.delay_min_days) * 0.05),
+                    delay_max_days=cfg.drw_model.delay_max_days,
+                    tau_min_days=cfg.drw_model.tau_min_days,
+                    tau_max_days=cfg.drw_model.tau_max_days,
+                )
+        except Exception as exc:
+            console.print(f"[yellow]Skipping {lens_id}: {exc}[/yellow]")
+            continue
+
+        rows.append(
+            {
+                "lens_source_id": lens_id,
+                "mode": res.mode,
+                "delay_days": res.delay_days,
+                "delay_err_days": res.delay_err_days,
+                "tau_days": res.tau_days,
+                "flux_ratio": res.flux_ratio,
+                "delta_log_likelihood": res.delta_log_likelihood,
+                "delta_bic": res.delta_bic,
+                "n_epochs": res.n_epochs,
+            }
+        )
+
+    out_path = proc_dir / "time_delay_fits.parquet"
+    pd.DataFrame(rows).to_parquet(out_path, index=False)
+    console.print(f"[green]Completed DRW time-delay fits for {len(rows)} candidates -> {out_path}[/green]")
+
+
+@app.command("triage-stamps")
+def triage_stamps(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Run offline heuristic fallback")] = False,
+) -> None:
+    """Embed downloaded 30x30 FITS triplets with gemini-embedding-2 and triage with gemini-decision-1."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    stamps_dir = cfg.resolve_path(cfg.paths.stamps_dir)
+    out_dir = cfg.resolve_path(cfg.paths.outputs_dir) / "triage"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    diff_files = sorted(stamps_dir.rglob("*_difference.fits"))
+    if not diff_files:
+        console.print(f"[yellow]No *_difference.fits triplets found in {stamps_dir}.[/yellow]")
+        raise typer.Exit(code=0)
+
+    embedder = StampEmbedder(cfg.gemini, dry_run=dry_run or None)
+    triager = StampDecisionTriager(cfg.gemini, dry_run=dry_run or None)
+
+    triage_rows: list[dict] = []
+    embeddings: dict[str, np.ndarray] = {}
+
+    for diff_path in diff_files:
+        stem = diff_path.name.removesuffix("_difference.fits")
+        sci_path = diff_path.with_name(f"{stem}_science.fits")
+        tpl_path = diff_path.with_name(f"{stem}_template.fits")
+        if not (sci_path.exists() and tpl_path.exists()):
+            continue
+
+        target_id = f"{diff_path.parent.name}_{stem}"
+        triplet = load_stamp_triplet(
+            sci_path, tpl_path, diff_path, pixel_scale_arcsec=cfg.stamps.pixel_scale_arcsec
+        )
+        metrics = compute_stamp_metrics(triplet)
+        png_bytes = render_stamp_triplet_png(
+            triplet,
+            title=f"Target {target_id}",
+            out_path=out_dir / f"{target_id}.png",
+            p_low=cfg.stamps.stretch_percentile_low,
+            p_high=cfg.stamps.stretch_percentile_high,
+            dpi=cfg.stamps.render_dpi,
+        )
+        embeddings[target_id] = embedder.embed_png(png_bytes)
+        triage = triager.triage_stamp(
+            target_id,
+            png_bytes,
+            {
+                "peak_snr": round(metrics.peak_snr, 2),
+                "dipole_asymmetry": round(metrics.dipole_asymmetry, 3),
+                "peak_dx_arcsec": round(metrics.peak_dx_arcsec, 3),
+                "peak_dy_arcsec": round(metrics.peak_dy_arcsec, 3),
+            },
+        )
+        triage_rows.append(triage.model_dump())
+
+    (out_dir / "triage_results.json").write_text(json.dumps(triage_rows, indent=2), encoding="utf-8")
+    if embeddings:
+        np.savez_compressed(out_dir / "stamp_embeddings.npz", **embeddings)
+    console.print(f"[green]Triaged {len(triage_rows)} cutout triplets -> {out_dir}[/green]")
+
+
+@app.command("export-bq-sql")
+def export_bq_sql(
+    gravlens_bq_table: Annotated[str, typer.Argument(help="BigQuery table path for uploaded GravLens multiplets")],
+    output: Annotated[Path, typer.Option("--output", "-o", help="Output SQL path")] = Path("outputs/pitt_google_xmatch.sql"),
+) -> None:
+    """Generate a customized Pitt-Google BigQuery cross-match SQL script."""
+    sql = build_pitt_google_xmatch_sql(gravlens_bq_table)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(sql, encoding="utf-8")
+    console.print(f"[green]Wrote Pitt-Google BigQuery SQL -> {output}[/green]")
+
+
+if __name__ == "__main__":
+    app()

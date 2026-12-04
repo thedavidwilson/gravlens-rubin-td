@@ -1,0 +1,89 @@
+# Pipeline configuration for GravLens DR4 + Rubin Alerts Strong Lensing & Time Delays
+
+project:
+  name: gravlens-rubin-td
+  max_local_footprint_mb: 150
+  random_seed: 42
+
+paths:
+  raw_dir: data/raw
+  processed_dir: data/processed
+  stamps_dir: data/stamps
+  outputs_dir: outputs
+
+gaia:
+  tap_sync_url: "https://gea.esac.esa.int/tap-server/tap/sync"
+  # Rubin Observatory footprint overlap (Southern sky + equatorial strip)
+  dec_max_deg: 15.0
+  dec_min_deg: -90.0
+  # Multiplet selection cuts on gaiadr4.grav_lens_component
+  min_components: 2
+  max_components: 6
+  min_separation_arcsec: 0.25
+  max_separation_arcsec: 6.0
+  g_mag_min: 14.0
+  g_mag_max: 21.8
+  min_n_obs: 5
+  # Default sample cap for fast laptop runs; increase for full-catalog sweeps
+  query_limit: 5000
+  timeout_seconds: 60.0
+
+rubin:
+  # Primary world-public broker (zero GCP project required)
+  fink_base_url: "https://api.lsst.fink-portal.org"
+  conesearch_radius_arcsec: 4.5
+  max_alerts_per_object: 500
+  request_delay_seconds: 0.25
+  timeout_seconds: 30.0
+  bands: ["u", "g", "r", "i", "z", "y"]
+  # Optional Pitt-Google BigQuery settings (free 1 TB/month tier)
+  pitt_google_table: "pitt-alert-broker.lsst.alerts_v11_1"
+  # Vera C. Rubin Observatory site (Cerro Pachon) for DCR airmass/parallactic geometry
+  site_lat_deg: -30.244633
+  site_lon_deg: -70.749417
+  site_elevation_m: 2663.0
+
+astrometry:
+  # Maximum offset from a Gaia DR4 GravLens component to associate a Rubin diaSource flicker
+  component_match_radius_arcsec: 0.45
+  # Minimum number of epochs required for centroid-axis alignment and DCR diagnostics
+  min_epochs_for_alignment: 6
+  # Flag epochs with high airmass for DCR consistency vs. contamination checks
+  dcr_airmass_warn: 1.4
+
+drw_model:
+  # Candidate cosmological time-delay scan grid (days, observer frame)
+  delay_min_days: -120.0
+  delay_max_days: 120.0
+  delay_grid_steps: 241
+  # Rest-frame / observer-frame DRW prior bounds (days)
+  tau_min_days: 10.0
+  tau_max_days: 2000.0
+  # Minimum epochs per band/component for a valid time-delay fit
+  min_total_epochs: 12
+  # Microlensing nuisance polynomial order (0 = constant offset, 1 = linear drift)
+  microlensing_poly_order: 1
+  # Significance threshold for flagging strong delayed-echo candidates
+  delta_bic_threshold: 10.0
+  # Enable JAX x64 precision for stable GP Cholesky / quasisep factorizations
+  enable_x64: true
+
+stamps:
+  # Rubin alert cutouts are typically 30x30 pixels (~6" x 6" at 0.2"/px)
+  pixel_scale_arcsec: 0.2
+  stretch_percentile_low: 1.0
+  stretch_percentile_high: 99.5
+  render_dpi: 150
+  # Maximum cutout triplets downloaded per target during initial triage
+  max_stamps_per_target: 3
+
+gemini:
+  # Current 2026 Google GenAI models (never use legacy gemini-2.5/2.0/1.5)
+  embedding_model: "gemini-embedding-2"
+  embedding_dimensions: 768
+  decision_model: "gemini-decision-1"
+  dossier_model: "gemini-4-argon"
+  # Calibrated probability thresholds from gemini-decision-1
+  artifact_reject_threshold: 0.70
+  aligned_flicker_accept_threshold: 0.65
+  min_decision_confidence: 0.60

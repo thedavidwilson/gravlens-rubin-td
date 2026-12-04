@@ -1,0 +1,4 @@
+arXiv API Terms of Use & License Notification
+Timestamp: 2026-12-04T09:23:00-07:00
+Terms of Use: https://info.arxiv.org/help/api/index.html
+Notice: Please review arXiv's Terms of Use and always check the individual license of each paper retrieved via arXiv (e.g., 2612.05683v1, 2611.07161v1, 2611.38153v1) for any reuse or redistribution restrictions.
