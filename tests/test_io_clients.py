@@ -90,3 +90,62 @@ def test_normalize_fink_columns_and_bq_sql() -> None:
     sql = build_pitt_google_xmatch_sql("my-proj.ds.multiplets")
     assert "pitt-alert-broker.lsst.alerts_v11_1" in sql
     assert "ST_DWITHIN" in sql
+
+
+def test_transit_split_and_bprp_color_filter() -> None:
+    df = pd.DataFrame(
+        [
+            # Multiplet 2001: genuine pair with matching BP/RP + one spurious <300mas n_obs=3 split
+            {
+                "lens_source_id": 2001,
+                "source_id": 1,
+                "name": "J1000-2000",
+                "n_components": 3,
+                "component_id": 1,
+                "n_obs": 40,
+                "ra": 150.0,
+                "dec": -20.0,
+                "g_mag": 19.0,
+                "g_flux": 300.0,
+                "bp_flux": 120.0,
+                "rp_flux": 140.0,
+                "is_quasar": True,
+            },
+            {
+                "lens_source_id": 2001,
+                "source_id": 2,
+                "name": "J1000-2000",
+                "n_components": 3,
+                "component_id": 2,
+                "n_obs": 3,  # <11 transits & 0.15" from comp 1 -> transit split
+                "ra": 150.0,
+                "dec": -20.0 + 0.15 / 3600.0,
+                "g_mag": 19.1,
+                "g_flux": 280.0,
+                "bp_flux": 110.0,
+                "rp_flux": 130.0,
+                "is_quasar": False,
+            },
+            {
+                "lens_source_id": 2001,
+                "source_id": 3,
+                "name": "J1000-2000",
+                "n_components": 3,
+                "component_id": 3,
+                "n_obs": 35,
+                "ra": 150.0,
+                "dec": -20.0 + 1.5 / 3600.0,
+                "g_mag": 19.5,
+                "g_flux": 200.0,
+                "bp_flux": 80.0,
+                "rp_flux": 95.0,
+                "is_quasar": True,
+            },
+        ]
+    )
+    summary = build_multiplet_summary(df)
+    assert len(summary) == 1
+    row = summary.iloc[0]
+    assert row["n_components_observed"] == 2
+    assert row["sep_ab_arcsec"] == pytest.approx(1.5, abs=1e-2)
+    assert bool(row["is_color_consistent"]) is True

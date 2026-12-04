@@ -227,6 +227,10 @@ class FinkLSSTClient:
             lens_id = int(row.lens_source_id)
             try:
                 cone = self.conesearch(float(row.ra_center), float(row.dec_center))
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in (401, 403):
+                    raise
+                continue
             except Exception:
                 continue
             if cone.empty or "diaObjectId" not in cone.columns:

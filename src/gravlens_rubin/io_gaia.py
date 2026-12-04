@@ -123,6 +123,18 @@ FROM gaiadr4.grav_lens_component AS c
 WHERE {where_sql}"""
 
 
+def build_gravlens_by_source_ids_adql(source_ids: list[int]) -> str:
+    """Fetch GravLens components matching a list of GravLens component source_ids."""
+    if not source_ids:
+        raise ValueError("source_ids must be non-empty.")
+    id_list = ", ".join(str(int(sid)) for sid in source_ids)
+    select_cols = ",\n    ".join(GRAVLENS_COMPONENT_COLUMNS)
+    return f"""SELECT
+    {select_cols}
+FROM gaiadr4.grav_lens_component
+WHERE source_id IN ({id_list})"""
+
+
 def build_gravlens_by_lens_ids_adql(lens_source_ids: list[int]) -> str:
     """Fetch ALL sibling components for a set of lens_source_id values."""
     if not lens_source_ids:
@@ -191,16 +203,46 @@ WHERE lens_source_id = {int(lens_source_id)}
 ORDER BY component_id, epoch"""
 
 
+def compute_bprp_asinh(bp_flux: float, rp_flux: float) -> float:
+    """Compute Gaia GravLens asinh BP/RP color (Eq. 3 of Galluccio et al., arXiv:2612.05683v1)."""
+    if not (np.isfinite(bp_flux) and np.isfinite(rp_flux)):
+        return float("nan")
+    scale = -2.5 / np.log(10.0)
+    return float(scale * (np.arcsinh(bp_flux / 2.0) - np.arcsinh(rp_flux / 2.0)))
+
+
+def _filter_transit_split_components(grp: pd.DataFrame) -> pd.DataFrame:
+    """Discard probable single-source transit splits (<300 mas and n_obs < 11, per arXiv:2612.05683v1)."""
+    if len(grp) <= 1 or "n_obs" not in grp.columns:
+        return grp
+    ra = grp["ra"].to_numpy(dtype=float)
+    dec = grp["dec"].to_numpy(dtype=float)
+    n_obs = grp["n_obs"].fillna(999).to_numpy(dtype=float)
+    cos_dec = float(np.cos(np.deg2rad(np.mean(dec))))
+    dra = (ra[:, None] - ra[None, :]) * cos_dec * 3600.0
+    ddec = (dec[:, None] - dec[None, :]) * 3600.0
+    dists = np.hypot(dra, ddec)
+    np.fill_diagonal(dists, np.inf)
+    closest_arcsec = np.min(dists, axis=1)
+    keep = (n_obs >= 11) | (closest_arcsec >= 0.30)
+    return grp.loc[keep]
+
+
 def build_multiplet_summary(
     components_df: pd.DataFrame,
     *,
     min_separation_arcsec: float = 0.25,
     max_separation_arcsec: float = 6.0,
+    filter_transit_splits: bool = True,
+    max_delta_bprp_asinh: float = 0.65,
+    max_wasserstein_distance: float = 0.25,
 ) -> pd.DataFrame:
     """Collapse component-level GravLens rows into one geometry summary row per lens_source_id.
 
     Components are sorted brightest-first (lowest g_mag, breaking ties by highest g_flux) so
     Component A is the primary image and Component B is the brightest secondary image.
+    Applies the arXiv:2612.05683v1 transit-split cut (n_obs >= 11 or closest_dist >= 0.30")
+    and computes Gaia asinh BP/RP color consistency between components A and B.
     """
     if components_df.empty:
         return pd.DataFrame(
@@ -224,6 +266,8 @@ def build_multiplet_summary(
                 "pa_ab_deg",
                 "flux_ratio_ba",
                 "delta_g_mag",
+                "delta_bprp_asinh",
+                "is_color_consistent",
                 "hesiod_score_max",
                 "any_is_quasar",
                 "redshift_qsoc",
@@ -234,9 +278,10 @@ def build_multiplet_summary(
 
     records: list[dict] = []
     for lens_id, grp in components_df.groupby("lens_source_id", sort=False):
-        if len(grp) < 2:
+        clean_grp = _filter_transit_split_components(grp) if filter_transit_splits else grp
+        if len(clean_grp) < 2:
             continue
-        ordered = grp.sort_values(
+        ordered = clean_grp.sort_values(
             by=["g_mag", "g_flux"], ascending=[True, False], na_position="last"
         ).reset_index(drop=True)
         comp_a = ordered.iloc[0]
@@ -272,6 +317,16 @@ def build_multiplet_summary(
         else:
             flux_ratio = np.nan
 
+        bprp_a = compute_bprp_asinh(
+            float(comp_a["bp_flux"]) if pd.notna(comp_a.get("bp_flux")) else np.nan,
+            float(comp_a["rp_flux"]) if pd.notna(comp_a.get("rp_flux")) else np.nan,
+        )
+        bprp_b = compute_bprp_asinh(
+            float(comp_b["bp_flux"]) if pd.notna(comp_b.get("bp_flux")) else np.nan,
+            float(comp_b["rp_flux"]) if pd.notna(comp_b.get("rp_flux")) else np.nan,
+        )
+        delta_bprp = abs(bprp_a - bprp_b) if (np.isfinite(bprp_a) and np.isfinite(bprp_b)) else np.nan
+
         weights = ordered["g_flux"].to_numpy(dtype=float)
         if np.all(np.isfinite(weights)) and np.sum(weights) > 0:
             ra_center = float(np.average(ordered["ra"].to_numpy(dtype=float), weights=weights))
@@ -287,9 +342,20 @@ def build_multiplet_summary(
             if "wasserstein_distance_min" in ordered
             else pd.Series(dtype=float)
         )
+        wass_min = float(wass_vals.min()) if not wass_vals.empty else np.nan
         is_qso_series = (
             ordered["is_quasar"].fillna(False) if "is_quasar" in ordered else pd.Series([False])
         )
+
+        # Color-consistent: when both components have BP/RP fluxes, require matching asinh colors;
+        # when BP/RP is blended/missing in Gaia, allow small Wasserstein distance or close blends (<2").
+        if np.isfinite(delta_bprp):
+            is_color_ok = bool(delta_bprp <= max_delta_bprp_asinh)
+        else:
+            is_color_ok = bool(
+                (np.isfinite(wass_min) and wass_min <= max_wasserstein_distance)
+                or (sep_ab < 2.0)
+            )
 
         records.append(
             {
@@ -314,10 +380,12 @@ def build_multiplet_summary(
                 "delta_g_mag": float(g_mag_b - g_mag_a)
                 if np.isfinite(g_mag_a) and np.isfinite(g_mag_b)
                 else np.nan,
+                "delta_bprp_asinh": float(delta_bprp) if np.isfinite(delta_bprp) else np.nan,
+                "is_color_consistent": is_color_ok,
                 "hesiod_score_max": float(hesiod_vals.max()) if not hesiod_vals.empty else np.nan,
                 "any_is_quasar": bool(is_qso_series.any()),
                 "redshift_qsoc": float(redshift_vals.iloc[0]) if not redshift_vals.empty else np.nan,
-                "wasserstein_distance_min": float(wass_vals.min()) if not wass_vals.empty else np.nan,
+                "wasserstein_distance_min": wass_min,
                 "max_sep_arcsec": max_sep,
             }
         )
@@ -413,18 +481,23 @@ class GaiaGravLensClient:
         else:
             components_df = seed_df.copy()
 
-        if fetch_redshifts and not components_df.empty:
-            src_ids = sorted(components_df["source_id"].dropna().astype(int).unique().tolist())
+        if fetch_redshifts and not components_df.empty and "matched_source_id" in components_df.columns:
+            # Per arXiv:2612.05683v1 Appendix B.2, grav_lens_redshift joins on matched_source_id
+            matched_ids = sorted(
+                components_df["matched_source_id"].dropna().astype("int64").unique().tolist()
+            )
             z_frames: list[pd.DataFrame] = []
-            for chunk in _chunked(src_ids, 150):
+            for chunk in _chunked(matched_ids, 150):
                 try:
                     z_frames.append(self.run_adql(build_gravlens_redshifts_adql(chunk)))
                 except Exception:
                     continue
             z_df = pd.concat(z_frames, ignore_index=True) if z_frames else pd.DataFrame()
             if not z_df.empty:
-                z_df = z_df.drop_duplicates(subset=["source_id"])
-                components_df = components_df.merge(z_df, on="source_id", how="left")
+                z_df = z_df.drop_duplicates(subset=["source_id"]).rename(
+                    columns={"source_id": "matched_source_id"}
+                )
+                components_df = components_df.merge(z_df, on="matched_source_id", how="left")
 
         if fetch_combinations and not components_df.empty:
             comb_frames: list[pd.DataFrame] = []
@@ -483,6 +556,39 @@ class GaiaGravLensClient:
             multiplets_out.parent.mkdir(parents=True, exist_ok=True)
             multiplets_df.to_parquet(multiplets_out, index=False)
 
+        return components_df, multiplets_df
+
+    def fetch_by_source_ids(
+        self,
+        source_ids: list[int],
+        *,
+        components_out: Path | None = None,
+        multiplets_out: Path | None = None,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Fetch full GravLens multiplet records for a known list of GravLens component source_ids."""
+        seed_frames = [
+            self.run_adql(build_gravlens_by_source_ids_adql(chunk))
+            for chunk in _chunked(source_ids, 150)
+        ]
+        seed_df = pd.concat(seed_frames, ignore_index=True) if seed_frames else pd.DataFrame()
+        components_df = self._enrich_components(
+            seed_df,
+            expand_siblings=True,
+            fetch_redshifts=True,
+            fetch_combinations=True,
+        )
+        multiplets_df = build_multiplet_summary(
+            components_df,
+            min_separation_arcsec=0.1,
+            max_separation_arcsec=10.0,
+            filter_transit_splits=True,
+        )
+        if components_out is not None:
+            components_out.parent.mkdir(parents=True, exist_ok=True)
+            components_df.to_parquet(components_out, index=False)
+        if multiplets_out is not None:
+            multiplets_out.parent.mkdir(parents=True, exist_ok=True)
+            multiplets_df.to_parquet(multiplets_out, index=False)
         return components_df, multiplets_df
 
     def fetch_observations(self, lens_source_id: int) -> pd.DataFrame:

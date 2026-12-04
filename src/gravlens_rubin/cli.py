@@ -273,56 +273,134 @@ def fetch_gaia(
     )
 
 
+@app.command("fetch-benchmark")
+def fetch_benchmark(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    benchmark_csv: Annotated[
+        Path, typer.Option("--benchmark-csv", help="Path to gravlens_dr4_benchmark63.csv")
+    ] = Path("configs/gravlens_dr4_benchmark63.csv"),
+    dec_max: Annotated[float, typer.Option("--dec-max", help="Southern footprint Dec cap (deg)")] = 15.0,
+) -> None:
+    """Fetch Gaia DR4 GravLens records for the Southern subset of the 63 published benchmark lenses."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    csv_path = cfg.resolve_path(benchmark_csv)
+    bench = pd.read_csv(csv_path)
+    south = bench[bench["dec"] <= dec_max].copy()
+    source_ids = south["source_id_1"].dropna().astype("int64").tolist()
+
+    raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
+    comp_path = raw_dir / "gaia_benchmark_components.parquet"
+    mult_path = raw_dir / "gaia_benchmark_multiplets.parquet"
+
+    with GaiaGravLensClient(cfg.gaia) as client:
+        components_df, multiplets_df = client.fetch_by_source_ids(
+            source_ids,
+            components_out=comp_path,
+            multiplets_out=mult_path,
+        )
+
+    if not multiplets_df.empty:
+        meta_cols = ["name", "rank", "p_lens", "gaia_dt_days", "gaia_dt_err_days", "gaia_dt_method"]
+        multiplets_df = multiplets_df.merge(
+            south[meta_cols].drop_duplicates(subset=["name"]),
+            on="name",
+            how="left",
+        ).sort_values(["gaia_dt_days", "rank"], ascending=[True, True], na_position="last")
+        multiplets_df.to_parquet(mult_path, index=False)
+
+    console.print(
+        f"[green]Fetched {len(components_df)} benchmark component rows -> "
+        f"{len(multiplets_df)} Southern GravLens benchmark multiplets.[/green]\n"
+        f"  Components: {comp_path}\n"
+        f"  Multiplets: {mult_path}"
+    )
+
+
 @app.command("match-rubin")
 def match_rubin(
     config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    multiplets: Annotated[Path | None, typer.Option("--multiplets", help="Input multiplets Parquet")] = None,
+    sources_out: Annotated[Path | None, typer.Option("--sources-out", help="Output Rubin diaSources Parquet")] = None,
+    fp_out: Annotated[Path | None, typer.Option("--fp-out", help="Output Rubin forced-photometry Parquet")] = None,
+    stamps_dir: Annotated[Path | None, typer.Option("--stamps-dir", help="Output FITS stamps directory")] = None,
     max_targets: Annotated[int, typer.Option("--max-targets", help="Max multiplets to query in Fink")] = 50,
+    skip_first: Annotated[int, typer.Option("--skip-first", help="Skip first N rows of multiplets table")] = 0,
+    color_consistent_only: Annotated[
+        bool, typer.Option("--color-consistent-only", help="Only query BP/RP or Wasserstein color-consistent pairs")
+    ] = False,
     download_stamps: Annotated[
-        bool, typer.Option("--download-stamps", help="Download 30x30 FITS Science/Template/Diff triplets")
+        bool, typer.Option("--download-stamps", help="Download FITS Science/Template/Diff triplets")
     ] = False,
 ) -> None:
     """Cross-match local Gaia DR4 GravLens multiplets against world-public Fink LSST alerts."""
     cfg = load_config(config)
     cfg.ensure_directories()
     raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
-    stamps_dir = cfg.resolve_path(cfg.paths.stamps_dir)
-    mult_path = raw_dir / "gaia_gravlens_multiplets.parquet"
+    target_stamps_dir = cfg.resolve_path(stamps_dir) if stamps_dir else cfg.resolve_path(cfg.paths.stamps_dir)
+    mult_path = cfg.resolve_path(multiplets) if multiplets else (raw_dir / "gaia_gravlens_multiplets.parquet")
     if not mult_path.exists():
         raise typer.BadParameter(f"Missing {mult_path}. Run `gravlens-rubin fetch-gaia` first.")
 
     multiplets_df = pd.read_parquet(mult_path)
+    if skip_first > 0:
+        multiplets_df = multiplets_df.iloc[skip_first:]
+    if color_consistent_only and "is_color_consistent" in multiplets_df.columns:
+        multiplets_df = multiplets_df[multiplets_df["is_color_consistent"].fillna(False)]
+
     with FinkLSSTClient(cfg.rubin) as client:
         sources_df, fp_df = client.match_multiplets(
             multiplets_df,
             max_targets=max_targets,
             download_stamps=download_stamps,
-            stamps_dir=stamps_dir,
+            stamps_dir=target_stamps_dir,
             max_stamps_per_target=cfg.stamps.max_stamps_per_target,
         )
 
-    src_out = raw_dir / "rubin_fink_sources.parquet"
-    fp_out = raw_dir / "rubin_fink_forced_phot.parquet"
+    src_out = cfg.resolve_path(sources_out) if sources_out else (raw_dir / "rubin_fink_sources.parquet")
+    fp_out_path = cfg.resolve_path(fp_out) if fp_out else (raw_dir / "rubin_fink_forced_phot.parquet")
+    src_out.parent.mkdir(parents=True, exist_ok=True)
+    fp_out_path.parent.mkdir(parents=True, exist_ok=True)
     sources_df.to_parquet(src_out, index=False)
-    fp_df.to_parquet(fp_out, index=False)
+    fp_df.to_parquet(fp_out_path, index=False)
     console.print(
         f"[green]Matched {len(sources_df)} Rubin diaSources and {len(fp_df)} forced-photometry rows.[/green]\n"
         f"  Sources: {src_out}\n"
-        f"  Forced Phot: {fp_out}"
+        f"  Forced Phot: {fp_out_path}"
     )
+
+
+def _filter_clean_rubin_sources(df: pd.DataFrame) -> pd.DataFrame:
+    """Reject Rubin subtraction dipoles, centroid failures, and satellite glint trails."""
+    if df.empty:
+        return df
+    mask = pd.Series(True, index=df.index)
+    for flag_col in ("isDipole", "centroid_flag", "glint_trail"):
+        if flag_col in df.columns:
+            mask &= ~df[flag_col].fillna(False).astype(bool)
+    return df.loc[mask]
 
 
 @app.command("fit-delays")
 def fit_delays(
     config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    multiplets: Annotated[Path | None, typer.Option("--multiplets", help="Input multiplets Parquet")] = None,
+    components: Annotated[Path | None, typer.Option("--components", help="Input components Parquet")] = None,
+    sources: Annotated[Path | None, typer.Option("--sources", help="Input Rubin diaSources Parquet")] = None,
+    forced_phot: Annotated[Path | None, typer.Option("--forced-phot", help="Input Rubin forced-phot Parquet")] = None,
+    out: Annotated[Path | None, typer.Option("--out", help="Output time-delay fits Parquet")] = None,
+    delay_min: Annotated[float | None, typer.Option("--delay-min", help="Override min delay (days)")] = None,
+    delay_max: Annotated[float | None, typer.Option("--delay-max", help="Override max delay (days)")] = None,
 ) -> None:
-    """Fit multi-band JAX tinygp DRW time delays on matched Gaia DR4 + Rubin light curves."""
+    """Fit dipole-free multi-band JAX tinygp DRW time delays on matched Gaia DR4 + Rubin light curves."""
     cfg = load_config(config)
     cfg.ensure_directories()
     raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
     proc_dir = cfg.resolve_path(cfg.paths.processed_dir)
-    mult_path = raw_dir / "gaia_gravlens_multiplets.parquet"
-    comp_path = raw_dir / "gaia_gravlens_components.parquet"
-    src_path = raw_dir / "rubin_fink_sources.parquet"
+    mult_path = cfg.resolve_path(multiplets) if multiplets else (raw_dir / "gaia_gravlens_multiplets.parquet")
+    comp_path = cfg.resolve_path(components) if components else (raw_dir / "gaia_gravlens_components.parquet")
+    src_path = cfg.resolve_path(sources) if sources else (raw_dir / "rubin_fink_sources.parquet")
+    fp_path = cfg.resolve_path(forced_phot) if forced_phot else (raw_dir / "rubin_fink_forced_phot.parquet")
 
     for req_path in (mult_path, comp_path, src_path):
         if not req_path.exists():
@@ -331,13 +409,16 @@ def fit_delays(
     multiplets_df = pd.read_parquet(mult_path)
     components_df = pd.read_parquet(comp_path)
     sources_df = pd.read_parquet(src_path)
-    fp_path = raw_dir / "rubin_fink_forced_phot.parquet"
     fp_df = pd.read_parquet(fp_path) if fp_path.exists() else pd.DataFrame()
+
+    d_min = delay_min if delay_min is not None else cfg.drw_model.delay_min_days
+    d_max = delay_max if delay_max is not None else cfg.drw_model.delay_max_days
 
     rows: list[dict] = []
     for row in multiplets_df.itertuples(index=False):
         lens_id = int(row.lens_source_id)
-        sub_src = sources_df[sources_df["lens_source_id"] == lens_id] if not sources_df.empty else pd.DataFrame()
+        sub_src_raw = sources_df[sources_df["lens_source_id"] == lens_id] if not sources_df.empty else pd.DataFrame()
+        sub_src = _filter_clean_rubin_sources(sub_src_raw)
         sub_fp = fp_df[fp_df["lens_source_id"] == lens_id] if not fp_df.empty else pd.DataFrame()
         if len(sub_src) < cfg.drw_model.min_total_epochs and len(sub_fp) < cfg.drw_model.min_total_epochs:
             continue
@@ -365,9 +446,34 @@ def fit_delays(
             else None
         )
 
-        # Prefer resolved A+B alert series when both Gaia components have detections;
-        # otherwise use the denser 12-month trailing forced photometry for blended-echo DRW.
-        lc_ab = pd.DataFrame()
+        # Map each Rubin diaObjectId to its nearest Gaia DR4 component (A or B) using clean median alert coords
+        lc_ab_fp = pd.DataFrame()
+        if not assoc.empty and not sub_fp.empty and "diaObjectId" in assoc.columns and "diaObjectId" in sub_fp.columns:
+            obj_coords = (
+                assoc.groupby("diaObjectId", as_index=False)
+                .agg(ra=("ra", "median"), dec=("dec", "median"))
+            )
+            obj_assoc = associate_alerts_to_components(
+                obj_coords, sub_comps, match_radius_arcsec=cfg.astrometry.component_match_radius_arcsec
+            )
+            obj_to_comp = dict(
+                zip(obj_assoc["diaObjectId"].astype(str), obj_assoc["matched_component_label"], strict=True)
+            )
+            f_col = "scienceFlux" if "scienceFlux" in sub_fp.columns and sub_fp["scienceFlux"].notna().any() else "psfFlux"
+            e_col = "scienceFluxErr" if f_col == "scienceFlux" else "psfFluxErr"
+            if f_col in sub_fp.columns and e_col in sub_fp.columns:
+                fp_mapped = sub_fp.copy()
+                fp_mapped["component"] = fp_mapped["diaObjectId"].astype(str).map(obj_to_comp)
+                lc_ab_fp = (
+                    fp_mapped[fp_mapped["component"].isin(["A", "B"])]
+                    .rename(columns={"midpointMjdTai": "mjd", f_col: "flux", e_col: "flux_err"})
+                    .dropna(subset=["mjd", "flux", "flux_err", "band"])
+                )
+                if len(lc_ab_fp) > 260:
+                    lc_ab_fp = lc_ab_fp.sort_values("mjd").iloc[:: max(len(lc_ab_fp) // 260, 1)]
+
+        # Fallback resolved series from dipole-free diaSources
+        lc_ab_src = pd.DataFrame()
         if not assoc.empty:
             flux_col = "scienceFlux" if "scienceFlux" in assoc.columns and assoc["scienceFlux"].notna().any() else "psfFlux"
             err_col = "scienceFluxErr" if flux_col == "scienceFlux" else "psfFluxErr"
@@ -379,7 +485,19 @@ def fit_delays(
                     "matched_component_label": "component",
                 }
             )
-            lc_ab = lc_src[lc_src["component"].isin(["A", "B"])].dropna(subset=["mjd", "flux", "flux_err", "band"])
+            lc_ab_src = lc_src[lc_src["component"].isin(["A", "B"])].dropna(subset=["mjd", "flux", "flux_err", "band"])
+
+        lc_ab = (
+            lc_ab_fp
+            if (
+                not lc_ab_fp.empty
+                and lc_ab_fp["component"].nunique() == 2
+                and int((lc_ab_fp["component"] == "A").sum()) >= 5
+                and int((lc_ab_fp["component"] == "B").sum()) >= 5
+            )
+            else lc_ab_src
+        )
+        resolved_source = "forced_phot" if lc_ab is lc_ab_fp else "dia_source"
 
         lc_blend = pd.DataFrame()
         if not sub_fp.empty and {"midpointMjdTai", "band"}.issubset(sub_fp.columns):
@@ -406,27 +524,28 @@ def fit_delays(
             ):
                 res = fit_resolved_multiband_drw(
                     lc_ab,
-                    delay_min_days=cfg.drw_model.delay_min_days,
-                    delay_max_days=cfg.drw_model.delay_max_days,
+                    delay_min_days=d_min,
+                    delay_max_days=d_max,
                     delay_grid_steps=cfg.drw_model.delay_grid_steps,
                     tau_min_days=cfg.drw_model.tau_min_days,
                     tau_max_days=cfg.drw_model.tau_max_days,
                     microlensing_poly_order=cfg.drw_model.microlensing_poly_order,
                     initial_flux_ratio=float(row.flux_ratio_ba) if pd.notna(row.flux_ratio_ba) else None,
                 )
+                mode_label = f"{res.mode}_{resolved_source}"
             elif len(lc_blend) >= cfg.drw_model.min_total_epochs:
                 r_gaia = float(row.flux_ratio_ba) if pd.notna(row.flux_ratio_ba) and row.flux_ratio_ba > 0 else 0.5
-                # Cap extreme high-cadence forced-photometry arrays cleanly for fast laptop CPU GP
                 if len(lc_blend) > 250:
                     lc_blend = lc_blend.sort_values("mjd").iloc[:: max(len(lc_blend) // 250, 1)]
                 res = fit_blended_echo_drw(
                     lc_blend,
                     gaia_flux_ratio=min(r_gaia, 1.0),
-                    delay_min_days=max(5.0, abs(cfg.drw_model.delay_min_days) * 0.05),
-                    delay_max_days=cfg.drw_model.delay_max_days,
+                    delay_min_days=max(2.0, abs(d_min) * 0.05) if d_min < 0 else max(d_min, 0.5),
+                    delay_max_days=d_max,
                     tau_min_days=cfg.drw_model.tau_min_days,
                     tau_max_days=cfg.drw_model.tau_max_days,
                 )
+                mode_label = res.mode
             else:
                 continue
         except Exception as exc:
@@ -437,7 +556,7 @@ def fit_delays(
             {
                 "lens_source_id": lens_id,
                 "name": str(getattr(row, "name", "")),
-                "mode": res.mode,
+                "mode": mode_label,
                 "delay_days": res.delay_days,
                 "delay_err_days": res.delay_err_days,
                 "tau_days": res.tau_days,
@@ -445,39 +564,56 @@ def fit_delays(
                 "delta_log_likelihood": res.delta_log_likelihood,
                 "delta_bic": res.delta_bic,
                 "n_epochs": res.n_epochs,
+                "n_raw_alerts": int(len(sub_src_raw)),
+                "n_clean_alerts": int(len(sub_src)),
                 "axis_elongation": align.elongation_ratio if align is not None else np.nan,
                 "fraction_near_b": align.fraction_near_b if align is not None else np.nan,
                 "is_axis_aligned": align.is_axis_aligned if align is not None else False,
             }
         )
 
-    out_path = proc_dir / "time_delay_fits.parquet"
+    out_path = cfg.resolve_path(out) if out else (proc_dir / "time_delay_fits.parquet")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(rows).to_parquet(out_path, index=False)
-    console.print(f"[green]Completed DRW time-delay fits for {len(rows)} candidates -> {out_path}[/green]")
+    console.print(f"[green]Completed dipole-free DRW time-delay fits for {len(rows)} candidates -> {out_path}[/green]")
 
 
 @app.command("triage-stamps")
 def triage_stamps(
     config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    stamps_dir: Annotated[Path | None, typer.Option("--stamps-dir", help="Input FITS stamps directory")] = None,
+    components: Annotated[Path | None, typer.Option("--components", help="Input Gaia components Parquet")] = None,
+    sources: Annotated[Path | None, typer.Option("--sources", help="Input Rubin diaSources Parquet")] = None,
+    out_dir: Annotated[Path | None, typer.Option("--out-dir", help="Output triage directory")] = None,
+    benchmark_embeddings: Annotated[
+        Path | None, typer.Option("--benchmark-embeddings", help="Optional .npz of confirmed-lens embeddings")
+    ] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Run offline heuristic fallback")] = False,
 ) -> None:
-    """Embed downloaded 30x30 FITS triplets with gemini-embedding-2 and triage with gemini-decision-1."""
+    """Embed downloaded FITS triplets with gemini-embedding-2 and triage with gemini-decision-1."""
     cfg = load_config(config)
     cfg.ensure_directories()
-    stamps_dir = cfg.resolve_path(cfg.paths.stamps_dir)
-    out_dir = cfg.resolve_path(cfg.paths.outputs_dir) / "triage"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    target_stamps_dir = cfg.resolve_path(stamps_dir) if stamps_dir else cfg.resolve_path(cfg.paths.stamps_dir)
+    target_out_dir = cfg.resolve_path(out_dir) if out_dir else (cfg.resolve_path(cfg.paths.outputs_dir) / "triage")
+    target_out_dir.mkdir(parents=True, exist_ok=True)
 
-    diff_files = sorted(stamps_dir.rglob("*_difference.fits"))
+    diff_files = sorted(target_stamps_dir.rglob("*_difference.fits"))
     if not diff_files:
-        console.print(f"[yellow]No *_difference.fits triplets found in {stamps_dir}.[/yellow]")
+        console.print(f"[yellow]No *_difference.fits triplets found in {target_stamps_dir}.[/yellow]")
         raise typer.Exit(code=0)
 
     raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
-    comp_path = raw_dir / "gaia_gravlens_components.parquet"
-    src_path = raw_dir / "rubin_fink_sources.parquet"
+    comp_path = cfg.resolve_path(components) if components else (raw_dir / "gaia_gravlens_components.parquet")
+    src_path = cfg.resolve_path(sources) if sources else (raw_dir / "rubin_fink_sources.parquet")
     components_df = pd.read_parquet(comp_path) if comp_path.exists() else pd.DataFrame()
     sources_df = pd.read_parquet(src_path) if src_path.exists() else pd.DataFrame()
+
+    bench_vecs: list[np.ndarray] = []
+    if benchmark_embeddings is not None:
+        bp = cfg.resolve_path(benchmark_embeddings)
+        if bp.exists():
+            npz = np.load(bp)
+            bench_vecs = [npz[k] for k in npz.files]
 
     embedder = StampEmbedder(cfg.gemini, dry_run=dry_run or None)
     triager = StampDecisionTriager(cfg.gemini, dry_run=dry_run or None)
@@ -556,12 +692,13 @@ def triage_stamps(
             component_offsets_arcsec=comp_offsets,
             component_sky_coords=comp_sky,
             title=f"{title_name}{band_tag} — diaSource {stem}",
-            out_path=out_dir / f"{target_id}.png",
+            out_path=target_out_dir / f"{target_id}.png",
             p_low=cfg.stamps.stretch_percentile_low,
             p_high=cfg.stamps.stretch_percentile_high,
             dpi=cfg.stamps.render_dpi,
         )
-        embeddings[target_id] = embedder.embed_png(png_bytes)
+        vec = embedder.embed_png(png_bytes)
+        embeddings[target_id] = vec
         triage = triager.triage_stamp(
             target_id,
             png_bytes,
@@ -575,12 +712,15 @@ def triage_stamps(
                 "peak_dy_arcsec": round(metrics.peak_dy_arcsec, 3),
             },
         )
-        triage_rows.append(triage.model_dump())
+        rec = triage.model_dump()
+        if bench_vecs:
+            rec["max_benchmark_cos_sim"] = round(max(cosine_similarity(vec, bv) for bv in bench_vecs), 4)
+        triage_rows.append(rec)
 
-    (out_dir / "triage_results.json").write_text(json.dumps(triage_rows, indent=2), encoding="utf-8")
+    (target_out_dir / "triage_results.json").write_text(json.dumps(triage_rows, indent=2), encoding="utf-8")
     if embeddings:
-        np.savez_compressed(out_dir / "stamp_embeddings.npz", **embeddings)
-    console.print(f"[green]Triaged {len(triage_rows)} cutout triplets -> {out_dir}[/green]")
+        np.savez_compressed(target_out_dir / "stamp_embeddings.npz", **embeddings)
+    console.print(f"[green]Triaged {len(triage_rows)} cutout triplets -> {target_out_dir}[/green]")
 
 
 @app.command("export-bq-sql")
