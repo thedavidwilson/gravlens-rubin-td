@@ -117,6 +117,10 @@ class TimeDelayFitResult:
     n_epochs: int
     delay_grid: np.ndarray
     profile_log_likelihood: np.ndarray
+    hit_delay_bound: bool = False
+    hit_tau_bound: bool = False
+    hit_flux_ratio_bound: bool = False
+    is_interior_optimum: bool = True
 
 
 def _build_design_matrix(
@@ -342,12 +346,17 @@ def fit_resolved_multiband_drw(
         band: float(np.exp(best_params[3 + i]) * flux_scale)
         for i, band in enumerate(bands)
     }
+    tau_fit = float(np.exp(best_params[0]))
+    flux_ratio_fit = float(np.exp(best_params[1]))
+    hit_delay = bool(abs(best_delay - delay_min_days) <= 1.0 or abs(best_delay - delay_max_days) <= 1.0)
+    hit_tau = bool(tau_fit <= tau_min_days * 1.02 or tau_fit >= tau_max_days * 0.98)
+    hit_ratio = bool(flux_ratio_fit <= 0.05 * 1.02 or flux_ratio_fit >= 5.0 * 0.98)
     return TimeDelayFitResult(
         mode="resolved_pair",
         delay_days=best_delay,
         delay_err_days=delay_err,
-        tau_days=float(np.exp(best_params[0])),
-        flux_ratio=float(np.exp(best_params[1])),
+        tau_days=tau_fit,
+        flux_ratio=flux_ratio_fit,
         band_amplitudes=band_amps,
         log_likelihood_lensed=ll_lensed,
         log_likelihood_null=ll_null,
@@ -356,6 +365,10 @@ def fit_resolved_multiband_drw(
         n_epochs=int(len(df)),
         delay_grid=delay_grid,
         profile_log_likelihood=profile_ll_best,
+        hit_delay_bound=hit_delay,
+        hit_tau_bound=hit_tau,
+        hit_flux_ratio_bound=hit_ratio,
+        is_interior_optimum=not (hit_delay or hit_tau or hit_ratio),
     )
 
 
@@ -485,11 +498,14 @@ def fit_blended_echo_drw(
         for i, band in enumerate(bands)
     }
 
+    tau_fit = float(np.exp(best_params[0]))
+    hit_delay = bool(abs(best_delay - delay_min_days) <= 1.0 or abs(best_delay - delay_max_days) <= 1.0)
+    hit_tau = bool(tau_fit <= tau_min_days * 1.02 or tau_fit >= tau_max_days * 0.98)
     return TimeDelayFitResult(
         mode="blended_echo",
         delay_days=best_delay,
         delay_err_days=delay_err,
-        tau_days=float(np.exp(best_params[0])),
+        tau_days=tau_fit,
         flux_ratio=float(gaia_flux_ratio),
         band_amplitudes=band_amps,
         log_likelihood_lensed=ll_lensed,
@@ -499,6 +515,10 @@ def fit_blended_echo_drw(
         n_epochs=int(len(df)),
         delay_grid=delay_grid,
         profile_log_likelihood=profile_ll_best,
+        hit_delay_bound=hit_delay,
+        hit_tau_bound=hit_tau,
+        hit_flux_ratio_bound=False,
+        is_interior_optimum=not (hit_delay or hit_tau),
     )
 
 

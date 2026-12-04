@@ -53,14 +53,15 @@ astrometry:
 
 drw_model:
   # Candidate cosmological time-delay scan grid (days, observer frame)
-  delay_min_days: -120.0
-  delay_max_days: 120.0
-  delay_grid_steps: 241
+  delay_min_days: -200.0
+  delay_max_days: 200.0
+  delay_grid_steps: 401
   # Rest-frame / observer-frame DRW prior bounds (days)
   tau_min_days: 10.0
   tau_max_days: 2000.0
-  # Minimum epochs per band/component for a valid time-delay fit
+  # Minimum epochs per band/component and dual-component temporal span for converged fits
   min_total_epochs: 12
+  min_component_span_days: 30.0
   # Microlensing nuisance polynomial order (0 = constant offset, 1 = linear drift)
   microlensing_poly_order: 1
   # Significance threshold for flagging strong delayed-echo candidates

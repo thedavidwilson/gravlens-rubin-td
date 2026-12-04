@@ -33,6 +33,10 @@ def test_resolved_multiband_drw_recovers_injected_time_delay() -> None:
     assert abs(res.delay_days - true_delay) < 4.0
     assert res.delta_bic > 15.0
     assert 0.45 < res.flux_ratio < 0.95
+    assert res.is_interior_optimum is True
+    assert res.hit_delay_bound is False
+    assert res.hit_tau_bound is False
+    assert res.hit_flux_ratio_bound is False
 
 
 def test_blended_echo_drw_recovers_delay_with_gaia_flux_ratio() -> None:
@@ -58,3 +62,4 @@ def test_blended_echo_drw_recovers_delay_with_gaia_flux_ratio() -> None:
     assert res.mode == "blended_echo"
     assert abs(res.delay_days - true_delay) < 6.0
     assert res.delta_log_likelihood > 2.0
+    assert res.is_interior_optimum is True

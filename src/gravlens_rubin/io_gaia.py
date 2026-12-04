@@ -70,6 +70,17 @@ RUBIN_DDF_FIELDS: tuple[SkyField, ...] = (
     SkyField("EDFS", 61.240, -48.420, 2.2),
 )
 
+# Expanded Rubin-active Southern footprint (wide DDF surrounds + active Southern autumn strips)
+RUBIN_EXPANDED_SOUTH_FIELDS: tuple[SkyField, ...] = (
+    SkyField("EDFS-WIDE", 61.240, -48.420, 5.0),
+    SkyField("ELAIS-S1-WIDE", 9.450, -44.000, 5.0),
+    SkyField("ECDFS-WIDE", 53.125, -27.808, 5.0),
+    SkyField("XMM-LSS-WIDE", 35.710, -4.750, 5.0),
+    SkyField("COSMOS-WIDE", 150.119, 2.206, 4.0),
+    SkyField("SOUTH-AUTUMN-1", 322.000, -18.000, 7.0),
+    SkyField("SOUTH-AUTUMN-2", 340.000, -10.000, 7.0),
+)
+
 
 def _fields_where_clause(fields: list[SkyField] | tuple[SkyField, ...]) -> str:
     boxes: list[str] = []
@@ -118,6 +129,36 @@ def build_gravlens_adql(
 
     where_sql = "\n  AND ".join(clauses)
     return f"""SELECT TOP {int(row_limit)}
+    {select_cols}
+FROM gaiadr4.grav_lens_component AS c
+WHERE {where_sql}"""
+
+
+def build_single_quasar_control_adql(
+    cfg: GaiaConfig,
+    *,
+    limit: int = 100,
+    fields: list[SkyField] | tuple[SkyField, ...] | None = RUBIN_DDF_FIELDS,
+    min_hesiod_score: float | None = None,
+    g_mag_min: float = 18.0,
+    g_mag_max: float = 21.2,
+    min_n_obs: int = 11,
+) -> str:
+    """Build ADQL query for isolated single quasars (n_components = 1) as an FPR control sample."""
+    select_cols = ",\n    ".join(f"c.{col}" for col in GRAVLENS_COMPONENT_COLUMNS)
+    clauses = [
+        f"c.dec BETWEEN {cfg.dec_min_deg:.4f} AND {cfg.dec_max_deg:.4f}",
+        "c.n_components = 1",
+        "c.is_quasar = 'true'",
+        f"c.g_mag BETWEEN {g_mag_min:.2f} AND {g_mag_max:.2f}",
+        f"c.n_obs >= {int(min_n_obs)}",
+    ]
+    if min_hesiod_score is not None:
+        clauses.append(f"c.hesiod_score_mean >= {min_hesiod_score:.4f}")
+    if fields:
+        clauses.append(_fields_where_clause(fields))
+    where_sql = "\n  AND ".join(clauses)
+    return f"""SELECT TOP {int(limit)}
     {select_cols}
 FROM gaiadr4.grav_lens_component AS c
 WHERE {where_sql}"""
@@ -236,6 +277,9 @@ def build_multiplet_summary(
     filter_transit_splits: bool = True,
     max_delta_bprp_asinh: float = 0.65,
     max_wasserstein_distance: float = 0.25,
+    min_comp_n_obs: int | None = None,
+    min_g_mag_a: float | None = None,
+    max_delta_g_mag: float | None = None,
 ) -> pd.DataFrame:
     """Collapse component-level GravLens rows into one geometry summary row per lens_source_id.
 
@@ -305,10 +349,26 @@ def build_multiplet_summary(
         if not (min_separation_arcsec <= sep_ab <= max_separation_arcsec):
             continue
 
+        if min_comp_n_obs is not None:
+            n_obs_a = float(comp_a.get("n_obs", 0)) if pd.notna(comp_a.get("n_obs")) else 0.0
+            n_obs_b = float(comp_b.get("n_obs", 0)) if pd.notna(comp_b.get("n_obs")) else 0.0
+            if n_obs_a < min_comp_n_obs or n_obs_b < min_comp_n_obs:
+                continue
+
         g_flux_a = float(comp_a["g_flux"]) if pd.notna(comp_a.get("g_flux")) else np.nan
         g_flux_b = float(comp_b["g_flux"]) if pd.notna(comp_b.get("g_flux")) else np.nan
         g_mag_a = float(comp_a["g_mag"]) if pd.notna(comp_a.get("g_mag")) else np.nan
         g_mag_b = float(comp_b["g_mag"]) if pd.notna(comp_b.get("g_mag")) else np.nan
+
+        if min_g_mag_a is not None and np.isfinite(g_mag_a) and g_mag_a < min_g_mag_a:
+            continue
+        if (
+            max_delta_g_mag is not None
+            and np.isfinite(g_mag_a)
+            and np.isfinite(g_mag_b)
+            and abs(g_mag_b - g_mag_a) > max_delta_g_mag
+        ):
+            continue
 
         if np.isfinite(g_flux_a) and g_flux_a > 0 and np.isfinite(g_flux_b):
             flux_ratio = float(g_flux_b / g_flux_a)
@@ -396,6 +456,87 @@ def build_multiplet_summary(
             by=["hesiod_score_max", "flag", "g_mag_a"],
             ascending=[False, False, True],
             na_position="last",
+        ).reset_index(drop=True)
+    return out_df
+
+
+def build_single_quasar_summary(components_df: pd.DataFrame) -> pd.DataFrame:
+    """Summarize isolated n_components = 1 Gaia DR4 quasars into the match-rubin target schema."""
+    if components_df.empty:
+        return pd.DataFrame(
+            columns=[
+                "lens_source_id",
+                "name",
+                "flag",
+                "n_components_observed",
+                "n_components_catalog",
+                "ra_center",
+                "dec_center",
+                "ra_a",
+                "dec_a",
+                "g_mag_a",
+                "g_flux_a",
+                "ra_b",
+                "dec_b",
+                "g_mag_b",
+                "g_flux_b",
+                "sep_ab_arcsec",
+                "pa_ab_deg",
+                "flux_ratio_ba",
+                "delta_g_mag",
+                "delta_bprp_asinh",
+                "is_color_consistent",
+                "hesiod_score_max",
+                "any_is_quasar",
+                "redshift_qsoc",
+                "wasserstein_distance_min",
+                "max_sep_arcsec",
+            ]
+        )
+
+    dedup = components_df.drop_duplicates(subset=["lens_source_id"]).copy()
+    records: list[dict] = []
+    for row in dedup.itertuples(index=False):
+        ra_a = float(row.ra)
+        dec_a = float(row.dec)
+        g_mag_a = float(row.g_mag) if pd.notna(getattr(row, "g_mag", np.nan)) else np.nan
+        g_flux_a = float(row.g_flux) if pd.notna(getattr(row, "g_flux", np.nan)) else np.nan
+        hesiod = float(row.hesiod_score_mean) if pd.notna(getattr(row, "hesiod_score_mean", np.nan)) else np.nan
+        z_qsoc = float(row.redshift_qsoc) if pd.notna(getattr(row, "redshift_qsoc", np.nan)) else np.nan
+        records.append(
+            {
+                "lens_source_id": int(row.lens_source_id),
+                "name": str(getattr(row, "name", "") or ""),
+                "flag": int(row.flag) if pd.notna(getattr(row, "flag", np.nan)) else 0,
+                "n_components_observed": 1,
+                "n_components_catalog": 1,
+                "ra_center": ra_a,
+                "dec_center": dec_a,
+                "ra_a": ra_a,
+                "dec_a": dec_a,
+                "g_mag_a": g_mag_a,
+                "g_flux_a": g_flux_a,
+                "ra_b": np.nan,
+                "dec_b": np.nan,
+                "g_mag_b": np.nan,
+                "g_flux_b": np.nan,
+                "sep_ab_arcsec": 0.0,
+                "pa_ab_deg": np.nan,
+                "flux_ratio_ba": 0.5,
+                "delta_g_mag": np.nan,
+                "delta_bprp_asinh": np.nan,
+                "is_color_consistent": True,
+                "hesiod_score_max": hesiod,
+                "any_is_quasar": True,
+                "redshift_qsoc": z_qsoc,
+                "wasserstein_distance_min": np.nan,
+                "max_sep_arcsec": 0.0,
+            }
+        )
+    out_df = pd.DataFrame(records)
+    if not out_df.empty:
+        out_df = out_df.sort_values(
+            by=["hesiod_score_max", "g_mag_a"], ascending=[False, True], na_position="last"
         ).reset_index(drop=True)
     return out_df
 
@@ -525,6 +666,11 @@ class GaiaGravLensClient:
         min_hesiod_score: float | None = None,
         quasars_only: bool = False,
         expand_siblings: bool = True,
+        min_separation_arcsec: float | None = None,
+        max_separation_arcsec: float | None = None,
+        min_comp_n_obs: int | None = None,
+        min_g_mag_a: float | None = None,
+        max_delta_g_mag: float | None = None,
         components_out: Path | None = None,
         multiplets_out: Path | None = None,
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -545,8 +691,15 @@ class GaiaGravLensClient:
         )
         multiplets_df = build_multiplet_summary(
             components_df,
-            min_separation_arcsec=self.cfg.min_separation_arcsec,
-            max_separation_arcsec=self.cfg.max_separation_arcsec,
+            min_separation_arcsec=(
+                min_separation_arcsec if min_separation_arcsec is not None else self.cfg.min_separation_arcsec
+            ),
+            max_separation_arcsec=(
+                max_separation_arcsec if max_separation_arcsec is not None else self.cfg.max_separation_arcsec
+            ),
+            min_comp_n_obs=min_comp_n_obs,
+            min_g_mag_a=min_g_mag_a,
+            max_delta_g_mag=max_delta_g_mag,
         )
 
         if components_out is not None:
@@ -557,6 +710,46 @@ class GaiaGravLensClient:
             multiplets_df.to_parquet(multiplets_out, index=False)
 
         return components_df, multiplets_df
+
+    def fetch_single_quasar_controls(
+        self,
+        *,
+        limit: int = 100,
+        fields: list[SkyField] | tuple[SkyField, ...] | None = RUBIN_DDF_FIELDS,
+        min_hesiod_score: float | None = None,
+        g_mag_min: float = 18.0,
+        g_mag_max: float = 21.2,
+        min_n_obs: int = 11,
+        components_out: Path | None = None,
+        controls_out: Path | None = None,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Fetch isolated n_components = 1 Gaia DR4 quasars for empirical FPR calibration."""
+        query = build_single_quasar_control_adql(
+            self.cfg,
+            limit=limit,
+            fields=fields,
+            min_hesiod_score=min_hesiod_score,
+            g_mag_min=g_mag_min,
+            g_mag_max=g_mag_max,
+            min_n_obs=min_n_obs,
+        )
+        seed_df = self.run_adql(query)
+        components_df = self._enrich_components(
+            seed_df,
+            expand_siblings=False,
+            fetch_redshifts=True,
+            fetch_combinations=False,
+        )
+        controls_df = build_single_quasar_summary(components_df)
+
+        if components_out is not None:
+            components_out.parent.mkdir(parents=True, exist_ok=True)
+            components_df.to_parquet(components_out, index=False)
+        if controls_out is not None:
+            controls_out.parent.mkdir(parents=True, exist_ok=True)
+            controls_df.to_parquet(controls_out, index=False)
+
+        return components_df, controls_df
 
     def fetch_by_source_ids(
         self,

@@ -58,12 +58,13 @@ class AstrometryConfig(BaseModel):
 
 
 class DRWModelConfig(BaseModel):
-    delay_min_days: float = -120.0
-    delay_max_days: float = 120.0
-    delay_grid_steps: int = 241
+    delay_min_days: float = -200.0
+    delay_max_days: float = 200.0
+    delay_grid_steps: int = 401
     tau_min_days: float = 10.0
     tau_max_days: float = 2000.0
     min_total_epochs: int = 12
+    min_component_span_days: float = 30.0
     microlensing_poly_order: int = 1
     delta_bic_threshold: float = 10.0
     enable_x64: bool = True

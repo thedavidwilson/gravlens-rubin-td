@@ -11,6 +11,8 @@ from gravlens_rubin.io_gaia import (
     build_gravlens_adql,
     build_gravlens_redshifts_adql,
     build_multiplet_summary,
+    build_single_quasar_control_adql,
+    build_single_quasar_summary,
 )
 from gravlens_rubin.io_rubin import build_pitt_google_xmatch_sql, normalize_fink_columns
 
@@ -149,3 +151,36 @@ def test_transit_split_and_bprp_color_filter() -> None:
     assert row["n_components_observed"] == 2
     assert row["sep_ab_arcsec"] == pytest.approx(1.5, abs=1e-2)
     assert bool(row["is_color_consistent"]) is True
+
+
+def test_single_quasar_control_adql_and_summary() -> None:
+    sql = build_single_quasar_control_adql(GaiaConfig(), limit=50, fields=RUBIN_DDF_FIELDS)
+    assert "c.n_components = 1" in sql
+    assert "c.is_quasar = 'true'" in sql
+    assert "TOP 50" in sql
+
+    ctrl_df = pd.DataFrame(
+        [
+            {
+                "lens_source_id": 9001,
+                "source_id": 9001,
+                "name": "DR4GaiaQSOControl1",
+                "flag": 0,
+                "n_components": 1,
+                "component_id": 1,
+                "n_obs": 45,
+                "ra": 53.12,
+                "dec": -27.80,
+                "g_mag": 19.8,
+                "g_flux": 220.0,
+                "hesiod_score_mean": 0.72,
+                "is_quasar": True,
+                "redshift_qsoc": 1.45,
+            }
+        ]
+    )
+    summary = build_single_quasar_summary(ctrl_df)
+    assert len(summary) == 1
+    assert summary.iloc[0]["n_components_observed"] == 1
+    assert summary.iloc[0]["flux_ratio_ba"] == pytest.approx(0.5)
+    assert pd.isna(summary.iloc[0]["ra_b"])

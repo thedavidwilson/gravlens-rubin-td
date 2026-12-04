@@ -25,7 +25,12 @@ from gravlens_rubin.drw_model import (
     simulate_lensed_multiband_lightcurve,
 )
 from gravlens_rubin.gemini_triage import StampDecisionTriager, StampEmbedder, cosine_similarity
-from gravlens_rubin.io_gaia import RUBIN_DDF_FIELDS, GaiaGravLensClient
+from gravlens_rubin.io_gaia import (
+    RUBIN_DDF_FIELDS,
+    RUBIN_EXPANDED_SOUTH_FIELDS,
+    GaiaGravLensClient,
+    _filter_transit_split_components,
+)
 from gravlens_rubin.io_rubin import FinkLSSTClient, build_pitt_google_xmatch_sql
 from gravlens_rubin.stamps import (
     compute_stamp_metrics,
@@ -242,26 +247,48 @@ def fetch_gaia(
     rubin_ddfs: Annotated[
         bool, typer.Option("--rubin-ddfs", help="Restrict query to the 5 Rubin Deep Drilling Fields")
     ] = False,
+    expanded_south: Annotated[
+        bool, typer.Option("--expanded-south", help="Query expanded Rubin-active Southern fields")
+    ] = False,
     min_hesiod: Annotated[
         float | None, typer.Option("--min-hesiod", help="Minimum hesiod_score_mean filter")
     ] = None,
     quasars_only: Annotated[
         bool, typer.Option("--quasars-only", help="Require is_quasar = true in GravLens")
     ] = False,
+    min_sep: Annotated[float | None, typer.Option("--min-sep", help="Minimum AB separation (arcsec)")] = None,
+    max_sep: Annotated[float | None, typer.Option("--max-sep", help="Maximum AB separation (arcsec)")] = None,
+    min_comp_nobs: Annotated[
+        int | None, typer.Option("--min-comp-nobs", help="Minimum Gaia n_obs required on both A and B")
+    ] = None,
+    min_g_mag: Annotated[
+        float | None, typer.Option("--min-g-mag", help="Minimum G magnitude of primary A (reject bright stars)")
+    ] = None,
+    max_delta_g: Annotated[
+        float | None, typer.Option("--max-delta-g", help="Maximum |G_B - G_A| magnitude difference")
+    ] = None,
+    out_components: Annotated[Path | None, typer.Option("--out-components", help="Output components Parquet")] = None,
+    out_multiplets: Annotated[Path | None, typer.Option("--out-multiplets", help="Output multiplets Parquet")] = None,
 ) -> None:
     """Query ESA Gaia DR4 TAP for Southern-sky GravLens candidate multiplets."""
     cfg = load_config(config)
     cfg.ensure_directories()
     raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
-    comp_path = raw_dir / "gaia_gravlens_components.parquet"
-    mult_path = raw_dir / "gaia_gravlens_multiplets.parquet"
+    comp_path = cfg.resolve_path(out_components) if out_components else (raw_dir / "gaia_gravlens_components.parquet")
+    mult_path = cfg.resolve_path(out_multiplets) if out_multiplets else (raw_dir / "gaia_gravlens_multiplets.parquet")
+    fields = RUBIN_EXPANDED_SOUTH_FIELDS if expanded_south else (RUBIN_DDF_FIELDS if rubin_ddfs else None)
 
     with GaiaGravLensClient(cfg.gaia) as client:
         components_df, multiplets_df = client.fetch_candidates(
             limit=limit,
-            fields=RUBIN_DDF_FIELDS if rubin_ddfs else None,
+            fields=fields,
             min_hesiod_score=min_hesiod,
             quasars_only=quasars_only,
+            min_separation_arcsec=min_sep,
+            max_separation_arcsec=max_sep,
+            min_comp_n_obs=min_comp_nobs,
+            min_g_mag_a=min_g_mag,
+            max_delta_g_mag=max_delta_g,
             components_out=comp_path,
             multiplets_out=mult_path,
         )
@@ -270,6 +297,47 @@ def fetch_gaia(
         f"[green]Fetched {len(components_df)} component rows -> {len(multiplets_df)} multiplets.[/green]\n"
         f"  Components: {comp_path}\n"
         f"  Multiplets: {mult_path}"
+    )
+
+
+@app.command("fetch-controls")
+def fetch_controls(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    limit: Annotated[int, typer.Option("--limit", help="Max single-quasar control rows")] = 100,
+    expanded_south: Annotated[
+        bool, typer.Option("--expanded-south", help="Query expanded Rubin-active Southern fields")
+    ] = False,
+    min_hesiod: Annotated[float | None, typer.Option("--min-hesiod", help="Optional minimum hesiod_score_mean")] = None,
+    g_mag_min: Annotated[float, typer.Option("--g-mag-min", help="Minimum G magnitude")] = 18.0,
+    g_mag_max: Annotated[float, typer.Option("--g-mag-max", help="Maximum G magnitude")] = 21.2,
+    min_nobs: Annotated[int, typer.Option("--min-nobs", help="Minimum Gaia n_obs")] = 11,
+    out_components: Annotated[Path | None, typer.Option("--out-components", help="Output components Parquet")] = None,
+    out_controls: Annotated[Path | None, typer.Option("--out-controls", help="Output control targets Parquet")] = None,
+) -> None:
+    """Fetch isolated n_components = 1 Gaia DR4 single quasars for empirical FPR calibration."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
+    comp_path = cfg.resolve_path(out_components) if out_components else (raw_dir / "gaia_control_components.parquet")
+    ctrl_path = cfg.resolve_path(out_controls) if out_controls else (raw_dir / "gaia_control_targets.parquet")
+    fields = RUBIN_EXPANDED_SOUTH_FIELDS if expanded_south else RUBIN_DDF_FIELDS
+
+    with GaiaGravLensClient(cfg.gaia) as client:
+        components_df, controls_df = client.fetch_single_quasar_controls(
+            limit=limit,
+            fields=fields,
+            min_hesiod_score=min_hesiod,
+            g_mag_min=g_mag_min,
+            g_mag_max=g_mag_max,
+            min_n_obs=min_nobs,
+            components_out=comp_path,
+            controls_out=ctrl_path,
+        )
+
+    console.print(
+        f"[green]Fetched {len(components_df)} single-quasar control rows -> {len(controls_df)} targets.[/green]\n"
+        f"  Components: {comp_path}\n"
+        f"  Controls:   {ctrl_path}"
     )
 
 
@@ -391,6 +459,9 @@ def fit_delays(
     out: Annotated[Path | None, typer.Option("--out", help="Output time-delay fits Parquet")] = None,
     delay_min: Annotated[float | None, typer.Option("--delay-min", help="Override min delay (days)")] = None,
     delay_max: Annotated[float | None, typer.Option("--delay-max", help="Override max delay (days)")] = None,
+    min_component_span: Annotated[
+        float | None, typer.Option("--min-component-span", help="Min temporal span (days) on both A and B")
+    ] = None,
 ) -> None:
     """Fit dipole-free multi-band JAX tinygp DRW time delays on matched Gaia DR4 + Rubin light curves."""
     cfg = load_config(config)
@@ -413,6 +484,9 @@ def fit_delays(
 
     d_min = delay_min if delay_min is not None else cfg.drw_model.delay_min_days
     d_max = delay_max if delay_max is not None else cfg.drw_model.delay_max_days
+    min_comp_span_req = (
+        min_component_span if min_component_span is not None else cfg.drw_model.min_component_span_days
+    )
 
     rows: list[dict] = []
     for row in multiplets_df.itertuples(index=False):
@@ -423,12 +497,18 @@ def fit_delays(
         if len(sub_src) < cfg.drw_model.min_total_epochs and len(sub_fp) < cfg.drw_model.min_total_epochs:
             continue
 
-        sub_comps = components_df[components_df["lens_source_id"] == lens_id]
+        sub_comps_raw = components_df[components_df["lens_source_id"] == lens_id]
+        sub_comps = _filter_transit_split_components(sub_comps_raw)
+        has_pair = (
+            pd.notna(getattr(row, "ra_b", np.nan))
+            and pd.notna(getattr(row, "dec_b", np.nan))
+            and len(sub_comps) >= 2
+        )
         assoc = (
             associate_alerts_to_components(
                 sub_src, sub_comps, match_radius_arcsec=cfg.astrometry.component_match_radius_arcsec
             )
-            if not sub_src.empty
+            if not sub_src.empty and not sub_comps.empty
             else pd.DataFrame()
         )
         align = (
@@ -442,13 +522,19 @@ def fit_delays(
                 match_radius_arcsec=cfg.astrometry.component_match_radius_arcsec,
                 min_epochs=cfg.astrometry.min_epochs_for_alignment,
             )
-            if not assoc.empty
+            if has_pair and not assoc.empty
             else None
         )
 
         # Map each Rubin diaObjectId to its nearest Gaia DR4 component (A or B) using clean median alert coords
         lc_ab_fp = pd.DataFrame()
-        if not assoc.empty and not sub_fp.empty and "diaObjectId" in assoc.columns and "diaObjectId" in sub_fp.columns:
+        if (
+            has_pair
+            and not assoc.empty
+            and not sub_fp.empty
+            and "diaObjectId" in assoc.columns
+            and "diaObjectId" in sub_fp.columns
+        ):
             obj_coords = (
                 assoc.groupby("diaObjectId", as_index=False)
                 .agg(ra=("ra", "median"), dec=("dec", "median"))
@@ -474,7 +560,7 @@ def fit_delays(
 
         # Fallback resolved series from dipole-free diaSources
         lc_ab_src = pd.DataFrame()
-        if not assoc.empty:
+        if has_pair and not assoc.empty:
             flux_col = "scienceFlux" if "scienceFlux" in assoc.columns and assoc["scienceFlux"].notna().any() else "psfFlux"
             err_col = "scienceFluxErr" if flux_col == "scienceFlux" else "psfFluxErr"
             lc_src = assoc.rename(
@@ -514,14 +600,23 @@ def fit_delays(
                 columns={"midpointMjdTai": "mjd", f_col: "flux", e_col: "flux_err"}
             ).dropna(subset=["mjd", "flux", "flux_err", "band"])
 
+        span_a = np.nan
+        span_b = np.nan
+        total_span = np.nan
         try:
             if (
-                not lc_ab.empty
+                has_pair
+                and not lc_ab.empty
                 and lc_ab["component"].nunique() == 2
                 and len(lc_ab) >= cfg.drw_model.min_total_epochs
                 and int((lc_ab["component"] == "A").sum()) >= 4
                 and int((lc_ab["component"] == "B").sum()) >= 4
             ):
+                mjd_a = lc_ab.loc[lc_ab["component"] == "A", "mjd"]
+                mjd_b = lc_ab.loc[lc_ab["component"] == "B", "mjd"]
+                span_a = float(mjd_a.max() - mjd_a.min())
+                span_b = float(mjd_b.max() - mjd_b.min())
+                total_span = float(lc_ab["mjd"].max() - lc_ab["mjd"].min())
                 res = fit_resolved_multiband_drw(
                     lc_ab,
                     delay_min_days=d_min,
@@ -537,11 +632,16 @@ def fit_delays(
                 r_gaia = float(row.flux_ratio_ba) if pd.notna(row.flux_ratio_ba) and row.flux_ratio_ba > 0 else 0.5
                 if len(lc_blend) > 250:
                     lc_blend = lc_blend.sort_values("mjd").iloc[:: max(len(lc_blend) // 250, 1)]
+                total_span = float(lc_blend["mjd"].max() - lc_blend["mjd"].min())
+                blend_d_min = max(5.0, abs(d_min) * 0.025) if d_min < 0 else max(d_min, 0.5)
+                blend_d_max = max(d_max, blend_d_min + 10.0)
+                blend_steps = max(int(round(blend_d_max - blend_d_min)) + 1, 101)
                 res = fit_blended_echo_drw(
                     lc_blend,
                     gaia_flux_ratio=min(r_gaia, 1.0),
-                    delay_min_days=max(2.0, abs(d_min) * 0.05) if d_min < 0 else max(d_min, 0.5),
-                    delay_max_days=d_max,
+                    delay_min_days=blend_d_min,
+                    delay_max_days=blend_d_max,
+                    delay_grid_steps=blend_steps,
                     tau_min_days=cfg.drw_model.tau_min_days,
                     tau_max_days=cfg.drw_model.tau_max_days,
                 )
@@ -551,6 +651,17 @@ def fit_delays(
         except Exception as exc:
             console.print(f"[yellow]Skipping {lens_id}: {exc}[/yellow]")
             continue
+
+        if mode_label.startswith("resolved_pair") and (
+            not np.isfinite(span_a) or not np.isfinite(span_b) or min(span_a, span_b) < min_comp_span_req
+        ):
+            fit_quality = "SHORT_OVERLAP"
+        elif not res.is_interior_optimum:
+            fit_quality = "BOUNDARY_HIT"
+        elif not np.isfinite(total_span) or total_span < min_comp_span_req:
+            fit_quality = "SHORT_BASELINE"
+        else:
+            fit_quality = "CONVERGED"
 
         rows.append(
             {
@@ -566,6 +677,14 @@ def fit_delays(
                 "n_epochs": res.n_epochs,
                 "n_raw_alerts": int(len(sub_src_raw)),
                 "n_clean_alerts": int(len(sub_src)),
+                "span_a_days": span_a,
+                "span_b_days": span_b,
+                "total_span_days": total_span,
+                "hit_delay_bound": res.hit_delay_bound,
+                "hit_tau_bound": res.hit_tau_bound,
+                "hit_flux_ratio_bound": res.hit_flux_ratio_bound,
+                "is_interior_optimum": res.is_interior_optimum,
+                "fit_quality": fit_quality,
                 "axis_elongation": align.elongation_ratio if align is not None else np.nan,
                 "fraction_near_b": align.fraction_near_b if align is not None else np.nan,
                 "is_axis_aligned": align.is_axis_aligned if align is not None else False,
@@ -639,7 +758,8 @@ def triage_stamps(
         comp_sky: dict[str, tuple[float, float]] | None = None
         extra_meta: dict[str, object] = {}
         if not components_df.empty and lens_id_str.isdigit():
-            sub_comps = components_df[components_df["lens_source_id"] == int(lens_id_str)].sort_values(
+            sub_comps_raw = components_df[components_df["lens_source_id"] == int(lens_id_str)]
+            sub_comps = _filter_transit_split_components(sub_comps_raw).sort_values(
                 by=["g_mag", "g_flux"], ascending=[True, False], na_position="last"
             )
             if not sub_comps.empty:
