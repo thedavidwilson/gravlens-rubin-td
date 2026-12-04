@@ -183,6 +183,94 @@ def _estimate_curvature_uncertainty(
     return float("nan")
 
 
+def clean_and_bin_lightcurve(
+    lc_df: pd.DataFrame,
+    *,
+    mad_sigma: float = 5.0,
+    max_err_mad_sigma: float = 8.0,
+    bin_width_days: float = 0.5,
+) -> pd.DataFrame:
+    """Reject catastrophic single-epoch forced-photometry glitches and inverse-variance bin nightly.
+
+    Per-(component, band) or per-band filtering:
+    1. Drops non-finite values and non-positive uncertainties.
+    2. Clips extreme uncertainty spikes (e.g., masked detector edges with err >> median_err).
+    3. Clips MAD-scaled flux glitches (> mad_sigma * max(1.4826 * MAD(flux), 3 * median(flux_err)))
+       so real multi-season quasar variability is preserved while 20-sigma single-epoch glitches
+       (such as the -275,650 nJy spike identified in Cohort 3B control calibration) are removed.
+    4. Inverse-variance weights intra-night exposures into bins of width `bin_width_days`.
+    """
+    required = {"mjd", "flux", "flux_err", "band"}
+    missing = required - set(lc_df.columns)
+    if missing:
+        raise ValueError(f"lc_df missing required columns: {sorted(missing)}")
+
+    df = lc_df.dropna(subset=["mjd", "flux", "flux_err", "band"]).copy()
+    df["mjd"] = df["mjd"].astype(float)
+    df["flux"] = df["flux"].astype(float)
+    df["flux_err"] = df["flux_err"].astype(float)
+    df = df[
+        np.isfinite(df["mjd"])
+        & np.isfinite(df["flux"])
+        & np.isfinite(df["flux_err"])
+        & (df["flux_err"] > 0.0)
+    ]
+    if df.empty:
+        return df.reset_index(drop=True)
+
+    has_comp = "component" in df.columns
+    group_cols = ["component", "band"] if has_comp else ["band"]
+
+    cleaned_groups: list[pd.DataFrame] = []
+    for _, grp in df.groupby(group_cols, sort=False):
+        g = grp.copy()
+        if len(g) >= 5 and mad_sigma > 0:
+            err_vals = g["flux_err"].to_numpy(dtype=float)
+            err_med = float(np.median(err_vals))
+            err_mad = float(1.4826 * np.median(np.abs(err_vals - err_med)))
+            err_cap = err_med + max_err_mad_sigma * max(err_mad, 0.5 * err_med)
+            g = g[g["flux_err"] <= err_cap]
+
+        if len(g) >= 5 and mad_sigma > 0:
+            f_vals = g["flux"].to_numpy(dtype=float)
+            e_med = float(np.median(g["flux_err"].to_numpy(dtype=float)))
+            f_med = float(np.median(f_vals))
+            f_mad = float(1.4826 * np.median(np.abs(f_vals - f_med)))
+            robust_scale = max(f_mad, 3.0 * e_med, 1e-6)
+            g = g[np.abs(g["flux"] - f_med) <= mad_sigma * robust_scale]
+
+        if not g.empty:
+            cleaned_groups.append(g)
+
+    if not cleaned_groups:
+        return df.iloc[0:0].reset_index(drop=True)
+
+    clean_df = pd.concat(cleaned_groups, ignore_index=True)
+    if bin_width_days <= 0.0:
+        return clean_df.sort_values("mjd").reset_index(drop=True)
+
+    clean_df["_night_bin"] = np.floor(clean_df["mjd"].to_numpy(dtype=float) / bin_width_days).astype(np.int64)
+    bin_cols = [*group_cols, "_night_bin"]
+    binned_rows: list[dict] = []
+    for keys, bgrp in clean_df.groupby(bin_cols, sort=False):
+        w = 1.0 / np.square(bgrp["flux_err"].to_numpy(dtype=float))
+        w_sum = float(np.sum(w))
+        mjd_mean = float(np.sum(w * bgrp["mjd"].to_numpy(dtype=float)) / w_sum)
+        flux_mean = float(np.sum(w * bgrp["flux"].to_numpy(dtype=float)) / w_sum)
+        err_binned = float(np.sqrt(1.0 / w_sum))
+        rec: dict[str, object] = {
+            "mjd": mjd_mean,
+            "flux": flux_mean,
+            "flux_err": err_binned,
+            "band": str(keys[1] if has_comp else keys[0]),
+        }
+        if has_comp:
+            rec["component"] = str(keys[0])
+        binned_rows.append(rec)
+
+    return pd.DataFrame(binned_rows).sort_values("mjd").reset_index(drop=True)
+
+
 def fit_resolved_multiband_drw(
     lc_df: pd.DataFrame,
     *,

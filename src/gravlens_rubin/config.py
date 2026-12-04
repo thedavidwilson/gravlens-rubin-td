@@ -82,7 +82,7 @@ class GeminiConfig(BaseModel):
     embedding_model: str = "gemini-embedding-2"
     embedding_dimensions: int = 768
     decision_model: str = "gemini-decision-1"
-    dossier_model: str = "gemini-4-argon"
+    dossier_model: str = "gemini-3.5-flash-lite"
     artifact_reject_threshold: float = 0.70
     aligned_flicker_accept_threshold: float = 0.65
     min_decision_confidence: float = 0.60

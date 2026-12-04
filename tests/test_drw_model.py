@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import pandas as pd
+import pytest
+
 from gravlens_rubin.drw_model import (
+    clean_and_bin_lightcurve,
     fit_blended_echo_drw,
     fit_resolved_multiband_drw,
     simulate_lensed_multiband_lightcurve,
@@ -63,3 +67,23 @@ def test_blended_echo_drw_recovers_delay_with_gaia_flux_ratio() -> None:
     assert abs(res.delay_days - true_delay) < 6.0
     assert res.delta_log_likelihood > 2.0
     assert res.is_interior_optimum is True
+
+
+def test_clean_and_bin_lightcurve_clips_glitches_and_bins_nights() -> None:
+    df = pd.DataFrame(
+        [
+            {"mjd": 61090.10, "band": "i", "flux": 68000.0, "flux_err": 300.0},
+            {"mjd": 61090.12, "band": "i", "flux": 68400.0, "flux_err": 300.0},
+            {"mjd": 61091.15, "band": "i", "flux": 67500.0, "flux_err": 320.0},
+            {"mjd": 61092.20, "band": "i", "flux": 69100.0, "flux_err": 310.0},
+            {"mjd": 61093.10, "band": "i", "flux": 66900.0, "flux_err": 305.0},
+            {"mjd": 61094.10, "band": "i", "flux": -275650.0, "flux_err": 185000.0},  # catastrophic glitch
+            {"mjd": 61095.10, "band": "i", "flux": 68200.0, "flux_err": 300.0},
+        ]
+    )
+    cleaned = clean_and_bin_lightcurve(df, mad_sigma=5.0, bin_width_days=0.5)
+    # Two same-night 61090.10/61090.12 points merge into 1, and -275650 glitch is dropped -> 5 nightly epochs
+    assert len(cleaned) == 5
+    assert cleaned["flux"].min() > 60000.0
+    assert cleaned.iloc[0]["flux"] == pytest.approx(68200.0, abs=1.0)
+    assert cleaned.iloc[0]["flux_err"] == pytest.approx(300.0 / (2.0**0.5), rel=1e-3)

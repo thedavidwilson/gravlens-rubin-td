@@ -20,14 +20,21 @@ from gravlens_rubin.astrometry import (
 )
 from gravlens_rubin.config import load_config
 from gravlens_rubin.drw_model import (
+    clean_and_bin_lightcurve,
     fit_blended_echo_drw,
     fit_resolved_multiband_drw,
     simulate_lensed_multiband_lightcurve,
 )
-from gravlens_rubin.gemini_triage import StampDecisionTriager, StampEmbedder, cosine_similarity
+from gravlens_rubin.gemini_triage import (
+    CandidateDossierSynthesizer,
+    StampDecisionTriager,
+    StampEmbedder,
+    cosine_similarity,
+)
 from gravlens_rubin.io_gaia import (
     RUBIN_DDF_FIELDS,
     RUBIN_EXPANDED_SOUTH_FIELDS,
+    RUBIN_WIDE_WFD_SOUTH_FIELDS,
     GaiaGravLensClient,
     _filter_transit_split_components,
 )
@@ -250,6 +257,9 @@ def fetch_gaia(
     expanded_south: Annotated[
         bool, typer.Option("--expanded-south", help="Query expanded Rubin-active Southern fields")
     ] = False,
+    wfd_south: Annotated[
+        bool, typer.Option("--wfd-south", help="Query wider Southern Wide-Fast-Deep fields")
+    ] = False,
     min_hesiod: Annotated[
         float | None, typer.Option("--min-hesiod", help="Minimum hesiod_score_mean filter")
     ] = None,
@@ -276,7 +286,11 @@ def fetch_gaia(
     raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
     comp_path = cfg.resolve_path(out_components) if out_components else (raw_dir / "gaia_gravlens_components.parquet")
     mult_path = cfg.resolve_path(out_multiplets) if out_multiplets else (raw_dir / "gaia_gravlens_multiplets.parquet")
-    fields = RUBIN_EXPANDED_SOUTH_FIELDS if expanded_south else (RUBIN_DDF_FIELDS if rubin_ddfs else None)
+    fields = (
+        RUBIN_WIDE_WFD_SOUTH_FIELDS
+        if wfd_south
+        else (RUBIN_EXPANDED_SOUTH_FIELDS if expanded_south else (RUBIN_DDF_FIELDS if rubin_ddfs else None))
+    )
 
     with GaiaGravLensClient(cfg.gaia) as client:
         components_df, multiplets_df = client.fetch_candidates(
@@ -306,6 +320,9 @@ def fetch_controls(
     limit: Annotated[int, typer.Option("--limit", help="Max single-quasar control rows")] = 100,
     expanded_south: Annotated[
         bool, typer.Option("--expanded-south", help="Query expanded Rubin-active Southern fields")
+    ] = False,
+    wfd_south: Annotated[
+        bool, typer.Option("--wfd-south", help="Query wider Southern Wide-Fast-Deep fields")
     ] = False,
     min_hesiod: Annotated[float | None, typer.Option("--min-hesiod", help="Optional minimum hesiod_score_mean")] = None,
     g_mag_min: Annotated[float, typer.Option("--g-mag-min", help="Minimum G magnitude")] = 18.0,
@@ -462,6 +479,12 @@ def fit_delays(
     min_component_span: Annotated[
         float | None, typer.Option("--min-component-span", help="Min temporal span (days) on both A and B")
     ] = None,
+    mad_sigma: Annotated[
+        float, typer.Option("--mad-sigma", help="MAD outlier rejection threshold (0 disables)")
+    ] = 5.0,
+    bin_days: Annotated[
+        float, typer.Option("--bin-days", help="Inverse-variance nightly bin width in days (0 disables)")
+    ] = 0.5,
 ) -> None:
     """Fit dipole-free multi-band JAX tinygp DRW time delays on matched Gaia DR4 + Rubin light curves."""
     cfg = load_config(config)
@@ -555,6 +578,10 @@ def fit_delays(
                     .rename(columns={"midpointMjdTai": "mjd", f_col: "flux", e_col: "flux_err"})
                     .dropna(subset=["mjd", "flux", "flux_err", "band"])
                 )
+                if not lc_ab_fp.empty:
+                    lc_ab_fp = clean_and_bin_lightcurve(
+                        lc_ab_fp, mad_sigma=mad_sigma, bin_width_days=bin_days
+                    )
                 if len(lc_ab_fp) > 260:
                     lc_ab_fp = lc_ab_fp.sort_values("mjd").iloc[:: max(len(lc_ab_fp) // 260, 1)]
 
@@ -572,6 +599,10 @@ def fit_delays(
                 }
             )
             lc_ab_src = lc_src[lc_src["component"].isin(["A", "B"])].dropna(subset=["mjd", "flux", "flux_err", "band"])
+            if not lc_ab_src.empty:
+                lc_ab_src = clean_and_bin_lightcurve(
+                    lc_ab_src, mad_sigma=mad_sigma, bin_width_days=bin_days
+                )
 
         lc_ab = (
             lc_ab_fp
@@ -593,12 +624,20 @@ def fit_delays(
                 lc_blend = sub_fp.rename(
                     columns={"midpointMjdTai": "mjd", f_col: "flux", e_col: "flux_err"}
                 ).dropna(subset=["mjd", "flux", "flux_err", "band"])
+                if not lc_blend.empty:
+                    lc_blend = clean_and_bin_lightcurve(
+                        lc_blend, mad_sigma=mad_sigma, bin_width_days=bin_days
+                    )
         if len(lc_blend) < cfg.drw_model.min_total_epochs and not assoc.empty:
             f_col = "scienceFlux" if "scienceFlux" in assoc.columns and assoc["scienceFlux"].notna().any() else "psfFlux"
             e_col = "scienceFluxErr" if f_col == "scienceFlux" else "psfFluxErr"
             lc_blend = assoc.rename(
                 columns={"midpointMjdTai": "mjd", f_col: "flux", e_col: "flux_err"}
             ).dropna(subset=["mjd", "flux", "flux_err", "band"])
+            if not lc_blend.empty:
+                lc_blend = clean_and_bin_lightcurve(
+                    lc_blend, mad_sigma=mad_sigma, bin_width_days=bin_days
+                )
 
         span_a = np.nan
         span_b = np.nan
@@ -841,6 +880,128 @@ def triage_stamps(
     if embeddings:
         np.savez_compressed(target_out_dir / "stamp_embeddings.npz", **embeddings)
     console.print(f"[green]Triaged {len(triage_rows)} cutout triplets -> {target_out_dir}[/green]")
+
+
+@app.command("build-dossiers")
+def build_dossiers(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    multiplets: Annotated[Path, typer.Option("--multiplets", help="Multiplets Parquet")] = Path(
+        "data/raw/gaia_sweep3a_candidates.parquet"
+    ),
+    triage_dir: Annotated[Path, typer.Option("--triage-dir", help="Triage output dir with PNGs & JSON")] = Path(
+        "outputs/triage_sweep3a"
+    ),
+    fits: Annotated[Path | None, typer.Option("--fits", help="Optional DRW fits Parquet")] = None,
+    sources: Annotated[Path | None, typer.Option("--sources", help="Optional Rubin sources Parquet")] = None,
+    lens_ids: Annotated[
+        str | None, typer.Option("--lens-ids", help="Comma-separated lens_source_id filter")
+    ] = None,
+    top_k: Annotated[int, typer.Option("--top-k", help="Max dossiers when --lens-ids is omitted")] = 5,
+    out_dir: Annotated[Path, typer.Option("--out-dir", help="Output Markdown dossier directory")] = Path(
+        "outputs/dossiers"
+    ),
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Offline dry-run without API calls")] = False,
+) -> None:
+    """Synthesize multimodal spectroscopic follow-up dossiers using gemini-4-hydrogen."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    mult_df = pd.read_parquet(cfg.resolve_path(multiplets))
+    t_dir = cfg.resolve_path(triage_dir)
+    t_json_path = t_dir / "triage_results.json"
+    if not t_json_path.exists():
+        raise typer.BadParameter(f"Missing {t_json_path}. Run triage-stamps first.")
+    triage_list = json.loads(t_json_path.read_text(encoding="utf-8"))
+    fits_df = pd.read_parquet(cfg.resolve_path(fits)) if (fits and cfg.resolve_path(fits).exists()) else pd.DataFrame()
+    src_df = (
+        pd.read_parquet(cfg.resolve_path(sources))
+        if (sources and cfg.resolve_path(sources).exists())
+        else pd.DataFrame()
+    )
+
+    by_lens: dict[int, list[dict]] = {}
+    for rec in triage_list:
+        lid_str = str(rec["target_id"]).split("_")[0]
+        if lid_str.isdigit():
+            by_lens.setdefault(int(lid_str), []).append(rec)
+
+    if lens_ids:
+        selected_ids = [int(x.strip()) for x in lens_ids.split(",") if x.strip()]
+    else:
+        ranked = sorted(
+            by_lens.items(),
+            key=lambda kv: max(float(r.get("priority_score", 0.0)) for r in kv[1]),
+            reverse=True,
+        )
+        selected_ids = [lid for lid, _ in ranked[:top_k]]
+
+    target_out = cfg.resolve_path(out_dir)
+    target_out.mkdir(parents=True, exist_ok=True)
+    synthesizer = CandidateDossierSynthesizer(cfg.gemini, dry_run=dry_run or None)
+
+    combined_sections: list[str] = []
+    for lid in selected_ids:
+        m_sub = mult_df[mult_df["lens_source_id"] == lid]
+        if m_sub.empty:
+            continue
+        m_row = m_sub.iloc[0].to_dict()
+        clean_meta = {
+            k: (None if pd.isna(v) else (round(float(v), 4) if isinstance(v, (float, np.floating)) else v))
+            for k, v in m_row.items()
+        }
+        t_recs = sorted(
+            by_lens.get(lid, []), key=lambda r: float(r.get("priority_score", 0.0)), reverse=True
+        )
+        best_triage = t_recs[0] if t_recs else {}
+        png_bytes: bytes | None = None
+        if best_triage:
+            png_path = t_dir / f"{best_triage['target_id']}.png"
+            if png_path.exists():
+                png_bytes = png_path.read_bytes()
+
+        rubin_summary: dict[str, object] = {}
+        if not src_df.empty and "lens_source_id" in src_df.columns:
+            s_sub = src_df[src_df["lens_source_id"] == lid]
+            if not s_sub.empty:
+                rubin_summary = {
+                    "n_alerts": int(len(s_sub)),
+                    "dipole_fraction": round(float(s_sub["isDipole"].fillna(False).mean()), 3)
+                    if "isDipole" in s_sub.columns
+                    else None,
+                    "baseline_days": round(
+                        float(s_sub["midpointMjdTai"].max() - s_sub["midpointMjdTai"].min()), 1
+                    ),
+                    "bands": sorted(s_sub["band"].dropna().astype(str).unique().tolist()),
+                }
+
+        drw_summary: dict[str, object] = {}
+        if not fits_df.empty and "lens_source_id" in fits_df.columns:
+            f_sub = fits_df[fits_df["lens_source_id"] == lid]
+            if not f_sub.empty:
+                fr = f_sub.iloc[0].to_dict()
+                drw_summary = {
+                    k: (None if pd.isna(v) else (round(float(v), 3) if isinstance(v, (float, np.floating)) else v))
+                    for k, v in fr.items()
+                    if k not in ("lens_source_id", "name")
+                }
+
+        payload = {
+            "gaia_multiplet": clean_meta,
+            "rubin_telemetry": rubin_summary,
+            "drw_fit": drw_summary or "awaiting_seasonal_epochs",
+            "best_stamp_triage": best_triage,
+        }
+        md = synthesizer.generate_dossier(payload, stamp_png_bytes=png_bytes)
+        name_slug = str(clean_meta.get("name") or lid)
+        header = f"## {name_slug} (`{lid}`)\n\n{md.strip()}\n"
+        (target_out / f"{lid}_dossier.md").write_text(header, encoding="utf-8")
+        combined_sections.append(header)
+
+    combined_path = target_out / "candidate_dossiers.md"
+    combined_path.write_text(
+        "# Gaia DR4 GravLens × Rubin LSST Follow-Up Dossiers\n\n" + "\n---\n\n".join(combined_sections),
+        encoding="utf-8",
+    )
+    console.print(f"[green]Synthesized {len(combined_sections)} candidate dossiers -> {combined_path}[/green]")
 
 
 @app.command("export-bq-sql")

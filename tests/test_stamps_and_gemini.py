@@ -9,6 +9,7 @@ import numpy as np
 from gravlens_rubin.config import GeminiConfig
 from gravlens_rubin.gemini_triage import (
     STAMP_TRIAGE_QUESTIONS,
+    CandidateDossierSynthesizer,
     StampDecisionTriager,
     StampEmbedder,
     cosine_similarity,
@@ -93,3 +94,11 @@ def test_gemini_dry_run_embedder_and_decision_triager(tmp_path: Path) -> None:
     )
     assert res_art.disposition == "REJECT_ARTIFACT"
     assert res_art.morphology_class == "dipole_astrometric_residual"
+
+    synth = CandidateDossierSynthesizer(cfg, dry_run=True)
+    dossier = synth.generate_dossier(
+        {"lens_source_id": 6808927760200769792, "name": "DR4Gaia210231.676-211944.60"},
+        stamp_png_bytes=png_bytes,
+    )
+    assert "DR4Gaia210231.676-211944.60" in dossier
+    assert "stamp_attached=True" in dossier

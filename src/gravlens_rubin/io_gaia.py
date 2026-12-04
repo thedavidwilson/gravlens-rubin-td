@@ -81,6 +81,16 @@ RUBIN_EXPANDED_SOUTH_FIELDS: tuple[SkyField, ...] = (
     SkyField("SOUTH-AUTUMN-2", 340.000, -10.000, 7.0),
 )
 
+# Wider Southern Wide-Fast-Deep (WFD) regions outside Sweep #3 boxes (SGP, Fornax, Stripe 82, Aquarius, Indus)
+RUBIN_WIDE_WFD_SOUTH_FIELDS: tuple[SkyField, ...] = (
+    SkyField("WFD-AQUARIUS-CAP", 308.000, -15.000, 7.5),
+    SkyField("WFD-SGP-WEST", 352.000, -30.000, 8.5),
+    SkyField("WFD-SGP-EAST", 22.000, -28.000, 8.5),
+    SkyField("WFD-CETUS-S82", 18.000, -4.000, 7.5),
+    SkyField("WFD-FORNAX-BRIDGE", 46.000, -37.000, 7.0),
+    SkyField("WFD-INDUS-GRUS", 326.000, -43.000, 8.0),
+)
+
 
 def _fields_where_clause(fields: list[SkyField] | tuple[SkyField, ...]) -> str:
     boxes: list[str] = []

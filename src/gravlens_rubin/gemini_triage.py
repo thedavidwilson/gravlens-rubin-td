@@ -3,7 +3,7 @@
 Uses current google-genai SDK (>=3.5.0) surfaces:
 - gemini-embedding-2 via client.models.embed_content (auto-normalized 768-d image embeddings)
 - gemini-decision-1 via v1beta client.decisions.create (calibrated noul/choice/score, 0 output tokens)
-- gemini-4-argon via client.interactions.create (optional human-readable candidate dossiers)
+- gemini-4-hydrogen via client.interactions.create (optional human-readable candidate dossiers)
 """
 
 from __future__ import annotations
@@ -127,7 +127,7 @@ class StampEmbedder:
         if not self.dry_run:
             from google import genai
 
-            self._client = genai.Client()
+            self._client = genai.Client(http_options={"timeout": 30_000})
 
     def embed_png(self, png_bytes: bytes) -> np.ndarray:
         """Return an L2-normalized embedding vector for a composite stamp PNG."""
@@ -278,7 +278,7 @@ class StampDecisionTriager:
 
 
 class CandidateDossierSynthesizer:
-    """Synthesizes concise Markdown candidate dossiers using gemini-4-argon (Interactions API)."""
+    """Synthesizes concise Markdown candidate dossiers using gemini-4-hydrogen (Interactions API)."""
 
     def __init__(self, cfg: GeminiConfig, *, dry_run: bool | None = None) -> None:
         self.cfg = cfg
@@ -288,27 +288,66 @@ class CandidateDossierSynthesizer:
         if not self.dry_run:
             from google import genai
 
-            self._client = genai.Client()
+            self._client = genai.Client(http_options={"timeout": 30_000})
 
-    def generate_dossier(self, candidate_summary: dict[str, Any]) -> str:
-        """Draft a scientific vetting summary for a high-priority lensed quasar candidate."""
+    def generate_dossier(
+        self,
+        candidate_summary: dict[str, Any],
+        *,
+        stamp_png_bytes: bytes | None = None,
+    ) -> str:
+        """Draft a scientific vetting & spectroscopic follow-up dossier for a strong-lens candidate."""
         if self.dry_run:
+            has_img = stamp_png_bytes is not None
             return (
-                f"# Candidate Dossier (Dry Run): {candidate_summary.get('lens_source_id', 'unknown')}\n\n"
-                f"Set `GEMINI_API_KEY` in `.env` to generate a full `{self.cfg.dossier_model}` synthesis.\n\n"
+                f"# Candidate Dossier (Dry Run): {candidate_summary.get('name') or candidate_summary.get('lens_source_id', 'unknown')}\n\n"
+                f"Set `GEMINI_API_KEY` in `.env` to generate a full `{self.cfg.dossier_model}` synthesis "
+                f"(stamp_attached={has_img}).\n\n"
                 f"```json\n{json.dumps(candidate_summary, indent=2, sort_keys=True)}\n```\n"
             )
 
         prompt = (
-            "You are an extragalactic strong-lensing astrophysicist. Write a concise, rigorous "
-            "Markdown vetting dossier (<=300 words) for this Gaia DR4 GravLens + Rubin LSST "
-            "lensed quasar candidate. Highlight: (1) Gaia multiplet geometry, (2) Rubin centroid "
-            "alignment & DCR hygiene, (3) JAX tinygp DRW time-delay evidence vs. null hypothesis, "
-            "(4) Gemini stamp-triage disposition, and (5) recommended follow-up.\n\n"
-            f"Candidate JSON:\n{json.dumps(candidate_summary, indent=2, sort_keys=True)}"
+            "You are an extragalactic strong-lensing astrophysicist preparing an observing & monitoring "
+            "dossier for a high-priority Gaia DR4 GravLens + Vera C. Rubin Observatory lensed quasar candidate. "
+            "Write a concise, quantitative Markdown dossier (<=320 words) structured with four short sections:\n"
+            "1. **Multiplet Geometry & Color Hygiene** (separation, PA, G magnitudes, Gaia n_obs, BP/RP color consistency, QSOC redshift if available)\n"
+            "2. **Rubin Cutout & Multimodal Triage** (visual Science/Template/Difference morphology, Gaia crosshair alignment, dipole hygiene, gemini-decision-1 & gemini-embedding-2 benchmark similarity)\n"
+            "3. **Variability & Time-Delay Outlook** (current Rubin baseline, expected cosmological delay scale from image separation, DRW convergence status)\n"
+            "4. **Recommended Follow-Up Plan** (long-slit PA along A-B axis, key emission lines for source redshift, AO/space imaging check, and Rubin forced-photometry cadence target)\n\n"
+            f"Candidate Telemetry JSON:\n{json.dumps(candidate_summary, indent=2, sort_keys=True)}"
         )
-        interaction = self._client.interactions.create(
-            model=self.cfg.dossier_model,
-            input=prompt,
+        if stamp_png_bytes is not None:
+            b64_png = base64.b64encode(stamp_png_bytes).decode("ascii")
+            interaction_input: Any = [
+                {"type": "text", "text": prompt},
+                {"type": "image", "data": b64_png, "mime_type": "image/png"},
+            ]
+        else:
+            interaction_input = prompt
+
+        fallback_models = list(
+            dict.fromkeys(
+                [self.cfg.dossier_model, "gemini-3.5-flash-lite", "gemini-4-neon", "gemini-4-carbon"]
+            )
         )
-        return str(interaction.output_text or "")
+        last_exc: Exception | None = None
+        for model_name in fallback_models:
+            try:
+                interaction = self._client.interactions.create(
+                    model=model_name,
+                    input=interaction_input,
+                    generation_config={"thinking_level": "low"},
+                    store=False,
+                    timeout=20.0,
+                )
+                return str(interaction.output_text or "")
+            except Exception as exc:
+                msg = str(exc).lower()
+                # Do not mask sandbox network policy 403 blocks
+                if "not allowed by policy" in msg or "permissiondenied" in type(exc).__name__.lower():
+                    raise
+                last_exc = exc
+                continue
+        if last_exc is not None:
+            raise last_exc
+        return ""

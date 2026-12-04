@@ -254,8 +254,32 @@ This document tracks reproducible pipeline runs, validation benchmarks, control-
 
 ---
 
-## 5. Next Planned Steps (Sweep #4 & Automated Dossiers)
+## 5. Live Survey Sweep #4 — MAD-Cleaned DRW Hygiene, WFD-South Discovery & Multimodal Follow-Up Dossiers (2026-12-04)
 
-1. **Robust Forced-Photometry Pre-Cleaning:** Add per-band MAD $5\sigma$ flux outlier rejection and nightly weighted binning in `fit-delays` (eliminating catastrophic single-epoch Rubin forced-photometry glitches like the `-275,650 nJy` spike uncovered by Cohort 3B).
-2. **Gemini 4 Argon (`gemini-4-argon`) Follow-Up Dossiers & Automated Multi-Season Monitoring:** Generate structured spectroscopic follow-up dossiers for our top 5 unconfirmed Cohort 3A candidates plus **Benchmark #37 (`DR4Gaia003227.054-452317.90`)** and **`DES J0407-5006`**, and re-query Fink LSST monthly as Rubin Year-1 wide-field cadence builds >30-day dual-component forced-photometry overlap for converged cosmological $\Delta t$ measurements.
-3. **Full Southern-Sky Compact Sweep:** Expand the compact ($\theta_{AB} \le 2.5''$, `n_obs >= 11`, `G_A >= 17.5`, `is_color_consistent`) sweep across the full Southern Rubin Wide-Fast-Deep footprint via Pitt-Google BigQuery (`export-bq-sql`) as Rubin alert sky coverage expands.
+### 5.1 Pipeline Upgrades Deployed for Sweep #4
+
+1. **Per-Band MAD $5\sigma$ Glitch Rejection & Nightly Inverse-Variance Binning ([drw_model.py](../src/gravlens_rubin/drw_model.py), [cli.py](../src/gravlens_rubin/cli.py)):**
+   * Implemented `clean_and_bin_lightcurve` (`--mad-sigma 5.0`, `--bin-days 0.5`), rejecting detector-edge uncertainty spikes and catastrophic single-epoch forced-photometry glitches while inverse-variance weighting intra-night DDF exposures into clean 0.5-day nightly epochs.
+   * **Direct Verification on Cohort 3B Single-Quasar Controls:** Re-fitting `rubin_control_fp.parquet` (`control_time_delay_fits_v4.parquet`) collapsed `DR4Gaia100333.983+024126.26` (`3836210534760915584`, `1,017` raw rows → `130` clean nightly epochs across `269.1 d`) from its glitch-driven $\Delta\mathrm{BIC} = +50.72$ down to **$\Delta\mathrm{BIC} = +0.33$** — achieving **`0 / 11` (0.0% null FPR) across all single-quasar controls even before applying `is_interior_optimum`**.
+2. **Multimodal Follow-Up Dossier Synthesizer (`build-dossiers`, [gemini_triage.py](../src/gravlens_rubin/gemini_triage.py)):**
+   * Upgraded `CandidateDossierSynthesizer` to attach the rendered WCS-aligned Rubin cutout PNG alongside Gaia/Rubin/DRW/Decision JSON via the `google-genai` Interactions API (`thinking_level: "low"`, `timeout = 20.0 s`, with automatic failover across `gemini-3.5-flash-lite`, `gemini-4-neon`, and `gemini-4-carbon`; note `gemini-4-argon` returned HTTP 404 retired for new users and was removed from config).
+3. **Wider Southern Wide-Fast-Deep Footprint (`--wfd-south`, [io_gaia.py](../src/gravlens_rubin/io_gaia.py)):** Added `RUBIN_WIDE_WFD_SOUTH_FIELDS` covering Aquarius/Capricornus, South Galactic Pole West & East, Cetus/Stripe 82, Fornax Bridge, and Indus/Grus outside the Sweep #3 boxes.
+
+### 5.2 Cohort 4A — WFD-South + Remaining Compact DDF Discovery
+
+* **Sample Construction:** `2,925` Gaia DR4 component rows (`--wfd-south`, `min_hesiod = 0.50`, $\theta_{AB} \in [0.35'', 2.5'']$, `n_obs >= 11` on both A & B, `G_A >= 17.5`, $\Delta G \le 2.5$) → `95` compact multiplets (`54` color-consistent), merged with unqueried compact extragalactic DDF pairs and deduplicated against all Sweep #1–#3 targets & Table 3 → **`51` brand-new compact candidates** (`13` with `redshift_qsoc`).
+* **Fink LSST Cross-Match & Triage:** **`6 / 51` matched** → `144` alerts, `316` forced-photometry rows, and `9` WCS-aligned FITS triplets (`data/stamps_sweep4a/`). Live `gemini-decision-1` classified **`6 / 9` (66.7%)** as `off_center_lensed_flicker`, with **3 new candidates passing our 0%-FPR calibrated lens cut** (`p_off >= 0.45` & `priority >= 1.35`).
+* **Cumulative Local Disk Footprint (Sweeps #1–#4 Combined):** **`data/ = 20.03 MB`** (**13.4%** of the 150 MB laptop budget across 4 live sweeps!), `outputs/ = 6.53 MB`.
+
+| Gaia DR4 Name (`lens_source_id`) | $\theta_{AB}$ ($''$) | $G_A / G_B$ (`n_obs`) | $\Delta(\text{BP-RP})$ | Rubin `n_src` (Span, Bands, Dip) | `gemini-decision-1` Best (`p_off`, `p_align`, Prio) | Max Bench `cos_sim` | Visual Cutout & Literature Audit |
+| :--- | :---: | :---: | :---: | :---: | :--- | :---: | :--- |
+| **`DR4Gaia205654.758-142725.22`** (`6886790569474006144`) | **1.64** | 18.33 / 18.55 (51/50) | `NaN` | 1 (0 d, `i`, **0.00**) | `off_center` (**0.681**, **0.570**, **1.82**) | 0.9325 | **#1 New Cohort 4A Lead:** Equal-brightness ($\Delta G = 0.22$) resolved point-source pair dead-center on Gaia A & B (`ROTPA 44°`); clean positive monopole on A. Passes 0%-FPR lens cut. |
+| **`DR4Gaia210155.494-100027.08`** (`6896437096086855808`) | **1.30** | 18.80 / 20.72 (59/29) | `NaN` | 1 (0 d, `z`, **0.00**) | `nuclear` / `off_center` (0.375, **0.610**, **1.58**) | 0.9373 | **3rd BLIND REDISCOVERY — HST SNAP 17308 Target `J2101-1000`** (Visit `S2`, PI: C. Lemon, ACS/WFC)! Two crisp resolved point sources (`ROTPA 106°`) with clean positive monopole on A. |
+| **`DR4Gaia203520.746-123039.72`** (`6900033534198022912`) | **2.14** | 19.94 / 20.08 (51/47) | 0.610 | 1 (0 d, `r`, 1.00*) | `off_center` (**0.862**, **0.622**, **1.63**) | **0.9419** | **Opposite-Sign Dual Flicker Discovery:** Equal-flux pair (`ROTPA 144°`) where A faded (clean blue monopole) while B brightened ($2.14''$ away) — causing Rubin's single-source pipeline to misflag `isDipole=True` across a time-delayed pair! |
+| **`DR4Gaia004422.166-444835.14`** (`4979532551238571136`) | **2.07** | 20.78 / 21.06 (50/74) | 0.322 | **4** (36.0 d, `g`, 0.25) | `off_center` (**0.571**, 0.389, **1.53**) | 0.9322 | **ELAIS-S1 DDF Candidate:** Passes 0%-FPR lens cut; clean negative fading on A (`ROTPA 13°`); positioned inside ELAIS-S1 for dense multi-band forced photometry. |
+| `DR4Gaia041043.208-475230.19` (`4831100062037630080`) | 2.12 | 19.96 / 20.95 (65/37) | **0.058** | **135** (91.8 d, `g,i,r,z`, 0.61) | `off_center` / `dipole` (0.432, 1.20) | 0.9367 | EDFS pair with tight Gaia color (`0.058`), 45 dipole-free alerts (`15` nightly FP epochs over `7.0 d` → `BOUNDARY_HIT`, $\Delta\mathrm{BIC} = -2.81$); cutouts show astrometric dipole on A. |
+| `DR4Gaia204749.756-200952.71` (`6857233394817097344`) | 0.61* | 18.92 / 19.24 / 20.23 | 0.154 | 2 (116.8 d, `r`, 0.00) | `off_center` (0.739, 1.51) | 0.9449 | **Audit Demotion:** Variable QSO is `component_id = 3` (`G = 20.23`, centered in cutout) offset `~4"` from unrelated red stellar double (`comp 1, 2`). |
+
+### 5.3 Multimodal Spectroscopic Follow-Up Dossiers
+
+Full structured observing & monitoring dossiers (slit position angles $\mathrm{PA}_{AB}$, rest-frame UV emission line targets, expected cosmological $\Delta t$ ranges, and Rubin forced-photometry cadence plans) for our **top 7 unconfirmed compact strong-lens candidates** across Sweeps #3 and #4 are published in [docs/FOLLOWUP_DOSSIERS.md](FOLLOWUP_DOSSIERS.md).
