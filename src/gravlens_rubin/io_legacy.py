@@ -487,6 +487,7 @@ def render_legacy_dr10_panel(
     dec_b: float,
     out_path: Path,
     pixscale_arcsec: float = 0.20,
+    extra_components: list[tuple[str, float, float]] | None = None,
 ) -> Path:
     """Render 3-panel Legacy Survey DR10 diagnostic PNG (Co-add RGB, Tractor Model, Red Residual)."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -538,6 +539,23 @@ def render_legacy_dr10_panel(
     for ax in axes:
         ax.scatter([dra_a], [ddec_a], marker="+", s=110, linewidths=1.8, color="#00ffcc", label="Gaia A")
         ax.scatter([dra_b], [ddec_b], marker="x", s=85, linewidths=1.8, color="#ffd166", label="Gaia B")
+        if extra_components:
+            palette = [("#80ed99", "^"), ("#ff70a6", "D"), ("#a0c4ff", "v")]
+            for idx_e, (lbl_e, ra_e, dec_e) in enumerate(extra_components):
+                if np.isfinite(ra_e) and np.isfinite(dec_e):
+                    col_e, mk_e = palette[idx_e % len(palette)]
+                    dra_e = (ra_e - ra0) * cos_dec * 3600.0
+                    ddec_e = (dec_e - dec0) * 3600.0
+                    ax.scatter(
+                        [dra_e],
+                        [ddec_e],
+                        marker=mk_e,
+                        s=55,
+                        linewidths=1.4,
+                        facecolors="none",
+                        edgecolors=col_e,
+                        label=f"Gaia {lbl_e}",
+                    )
         if not tractor_df.empty:
             t_dra = (tractor_df["ra"].to_numpy(float) - ra0) * cos_dec * 3600.0
             t_ddec = (tractor_df["dec"].to_numpy(float) - dec0) * 3600.0

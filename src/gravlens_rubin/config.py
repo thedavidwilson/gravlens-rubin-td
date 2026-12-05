@@ -123,11 +123,14 @@ def load_config(
         root_dir = candidate.parent.parent if candidate.parent.name == "configs" else candidate.parent
 
     if load_env:
-        # Load project .env first, then ~/.env as fallback without overriding non-empty values
+        # Load project .env first, then ~/.env if accessible without overriding non-empty values
         load_dotenv(root_dir / ".env", override=False)
         if not os.getenv("GEMINI_API_KEY"):
             os.environ.pop("GEMINI_API_KEY", None)
-        load_dotenv(Path.home() / ".env", override=False)
+        try:
+            load_dotenv(Path.home() / ".env", override=False)
+        except OSError:
+            pass
 
     data: dict = {}
     if candidate.exists():

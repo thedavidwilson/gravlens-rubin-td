@@ -329,6 +329,70 @@ def fetch_gaia(
     )
 
 
+@app.command("fetch-quads")
+def fetch_quads(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    limit_per_sector: Annotated[
+        int, typer.Option("--limit-per-sector", help="Seed rows per Southern extragalactic cap")
+    ] = 220,
+    min_components: Annotated[
+        int, typer.Option("--min-components", help="Minimum clean observed components (3 or 4)")
+    ] = 3,
+    max_components: Annotated[
+        int, typer.Option("--max-components", help="Maximum catalog components")
+    ] = 6,
+    max_sep: Annotated[
+        float, typer.Option("--max-sep", help="Max pairwise separation across multiplet (arcsec)")
+    ] = 4.5,
+    min_hesiod: Annotated[
+        float | None, typer.Option("--min-hesiod", help="Optional minimum HESIOD score")
+    ] = None,
+    min_c_nobs: Annotated[
+        int, typer.Option("--min-c-nobs", help="Minimum Gaia transits on 3rd component C")
+    ] = 4,
+    min_g_mag: Annotated[
+        float, typer.Option("--min-g-mag", help="Minimum G magnitude of primary A")
+    ] = 16.5,
+    rubin_footprint: Annotated[
+        bool, typer.Option("--rubin-footprint/--all-caps", help="Target active Rubin Southern fields")
+    ] = True,
+    out_components: Annotated[
+        Path, typer.Option("--out-components", help="Output Sweep #5 quad components Parquet")
+    ] = Path("data/raw/gaia_sweep5_quad_components.parquet"),
+    out_multiplets: Annotated[
+        Path, typer.Option("--out-multiplets", help="Output Sweep #5 quad multiplets Parquet")
+    ] = Path("data/raw/gaia_sweep5_quad_multiplets.parquet"),
+) -> None:
+    """Query ESA Gaia DR4 TAP across Southern extragalactic caps for 3- to 6-image quad/triple lenses."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    comp_path = cfg.resolve_path(out_components)
+    mult_path = cfg.resolve_path(out_multiplets)
+
+    with GaiaGravLensClient(cfg.gaia) as client:
+        components_df, multiplets_df = client.fetch_quad_candidates(
+            limit_per_sector=limit_per_sector,
+            min_components=min_components,
+            max_components=max_components,
+            max_pairwise_sep_arcsec=max_sep,
+            min_hesiod_score=min_hesiod,
+            min_third_comp_n_obs=min_c_nobs,
+            min_g_mag_a=min_g_mag,
+            rubin_footprint_only=rubin_footprint,
+            components_out=comp_path,
+            multiplets_out=mult_path,
+        )
+
+    n_4plus = int((multiplets_df["n_components_observed"] >= 4).sum()) if not multiplets_df.empty else 0
+    n_3img = int((multiplets_df["n_components_observed"] == 3).sum()) if not multiplets_df.empty else 0
+    console.print(
+        f"[green]Fetched {len(components_df)} component rows -> {len(multiplets_df)} compact quad/triple systems "
+        f"(4+ images: {n_4plus}, 3 images: {n_3img}).[/green]\n"
+        f"  Components: {comp_path}\n"
+        f"  Multiplets: {mult_path}"
+    )
+
+
 @app.command("fetch-controls")
 def fetch_controls(
     config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
@@ -1023,8 +1087,11 @@ def build_dossiers(
 def fetch_gaia_epochs(
     config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
     targets_csv: Annotated[
-        Path, typer.Option("--targets-csv", help="CSV with lens_source_id column")
+        Path | None, typer.Option("--targets-csv", help="CSV with lens_source_id column")
     ] = Path("configs/priority_physics_targets.csv"),
+    multiplets: Annotated[
+        Path | None, typer.Option("--multiplets", help="Optional Parquet with lens_source_id column (overrides CSV)")
+    ] = None,
     components_out: Annotated[
         Path, typer.Option("--components-out", help="Consolidated priority components Parquet")
     ] = Path("data/raw/gaia_priority_components.parquet"),
@@ -1038,8 +1105,14 @@ def fetch_gaia_epochs(
     """Fetch Gaia DR4 2014-2020 transit-level epoch photometry for priority GravLens targets."""
     cfg = load_config(config)
     cfg.ensure_directories()
-    t_df = pd.read_csv(cfg.resolve_path(targets_csv))
-    target_ids = sorted(t_df["lens_source_id"].astype("int64").unique().tolist())
+    if multiplets is not None:
+        m_in = pd.read_parquet(cfg.resolve_path(multiplets))
+        target_ids = sorted(m_in["lens_source_id"].astype("int64").unique().tolist())
+    elif targets_csv is not None:
+        t_df = pd.read_csv(cfg.resolve_path(targets_csv))
+        target_ids = sorted(t_df["lens_source_id"].astype("int64").unique().tolist())
+    else:
+        raise typer.BadParameter("Provide either --targets-csv or --multiplets.")
 
     # Assemble local component rows first, fetching any missing lens_source_ids if needed
     raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
@@ -1326,14 +1399,22 @@ def analyze_legacy_dr10(
     """Analyze Legacy Survey DR10 Tractor morphology, WISE AGN colors, and red deflector residuals."""
     cfg = load_config(config)
     cfg.ensure_directories()
-    manifest_df = pd.read_csv(cfg.resolve_path(targets_csv))
     mult_df = pd.read_parquet(cfg.resolve_path(multiplets))
+    t_csv_path = cfg.resolve_path(targets_csv)
+    if t_csv_path.exists():
+        manifest_df = pd.read_csv(t_csv_path)
+        merged = mult_df.merge(manifest_df[["lens_source_id", "cohort_role"]], on="lens_source_id", how="left")
+    else:
+        merged = mult_df.copy()
+        merged["cohort_role"] = np.nan
+    merged["cohort_role"] = merged["cohort_role"].fillna(
+        merged["quad_morphology"] if "quad_morphology" in merged.columns else "Sweep Candidate"
+    )
     tractor_df = pd.read_parquet(cfg.resolve_path(tractor)) if cfg.resolve_path(tractor).exists() else pd.DataFrame()
     c_dir = cfg.resolve_path(cutouts_dir)
     p_dir = cfg.resolve_path(plots_dir)
     p_dir.mkdir(parents=True, exist_ok=True)
 
-    merged = manifest_df[["lens_source_id", "cohort_role"]].merge(mult_df, on="lens_source_id", how="left")
     summaries: list[dict[str, object]] = []
 
     for row in merged.itertuples(index=False):
@@ -1372,6 +1453,12 @@ def analyze_legacy_dr10(
         summaries.append(s)
 
         if coadd_b:
+            extra_c: list[tuple[str, float, float]] = []
+            for lbl_x, rc_col, dc_col in (("C", "ra_c", "dec_c"), ("D", "ra_d", "dec_d")):
+                rc_val = getattr(row, rc_col, np.nan)
+                dc_val = getattr(row, dc_col, np.nan)
+                if pd.notna(rc_val) and pd.notna(dc_val):
+                    extra_c.append((lbl_x, float(rc_val), float(dc_val)))
             render_legacy_dr10_panel(
                 coadd_bands=coadd_b,
                 model_bands=model_b,
@@ -1385,6 +1472,7 @@ def analyze_legacy_dr10(
                 dec_b=dec_b,
                 out_path=p_dir / f"{lid}_dr10.png",
                 pixscale_arcsec=pixscale,
+                extra_components=extra_c or None,
             )
 
     out_df = pd.DataFrame(summaries)
@@ -1415,8 +1503,11 @@ def analyze_legacy_dr10(
 def fit_joint_12yr(
     config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
     targets_csv: Annotated[
-        Path, typer.Option("--targets-csv", help="Priority target manifest CSV")
+        Path | None, typer.Option("--targets-csv", help="Priority target manifest CSV")
     ] = Path("configs/priority_physics_targets.csv"),
+    multiplets: Annotated[
+        Path | None, typer.Option("--multiplets", help="Optional multiplets Parquet (overrides --targets-csv)")
+    ] = None,
     components: Annotated[
         Path, typer.Option("--components", help="Priority Gaia components Parquet")
     ] = Path("data/raw/gaia_priority_components.parquet"),
@@ -1437,7 +1528,22 @@ def fit_joint_12yr(
     """Fit Joint 12-Year (2014-2026) Gaia DR4 G + Rubin ugrizy light curves with Matérn-5/2 microlensing GP."""
     cfg = load_config(config)
     cfg.ensure_directories()
-    t_df = pd.read_csv(cfg.resolve_path(targets_csv))
+    if multiplets is not None:
+        m_df = pd.read_parquet(cfg.resolve_path(multiplets))
+        t_df = pd.DataFrame(
+            {
+                "lens_source_id": m_df["lens_source_id"],
+                "name": m_df["name"],
+                "cohort_role": m_df["quad_morphology"] if "quad_morphology" in m_df.columns else "Sweep Candidate",
+                "known_delay_days": np.nan,
+                "known_delay_err_days": np.nan,
+                "known_delay_convention": "",
+            }
+        )
+    elif targets_csv is not None:
+        t_df = pd.read_csv(cfg.resolve_path(targets_csv))
+    else:
+        raise typer.BadParameter("Provide either --targets-csv or --multiplets.")
     comp_df = pd.read_parquet(cfg.resolve_path(components))
     gaia_obs_df = pd.read_parquet(cfg.resolve_path(observations))
 

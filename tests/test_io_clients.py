@@ -8,9 +8,11 @@ import pytest
 from gravlens_rubin.config import GaiaConfig, load_config
 from gravlens_rubin.io_gaia import (
     RUBIN_DDF_FIELDS,
+    SOUTHERN_EXTRAGALACTIC_SECTORS,
     build_gravlens_adql,
     build_gravlens_redshifts_adql,
     build_multiplet_summary,
+    build_quad_gravlens_adql,
     build_single_quasar_control_adql,
     build_single_quasar_summary,
 )
@@ -184,3 +186,34 @@ def test_single_quasar_control_adql_and_summary() -> None:
     assert summary.iloc[0]["n_components_observed"] == 1
     assert summary.iloc[0]["flux_ratio_ba"] == pytest.approx(0.5)
     assert pd.isna(summary.iloc[0]["ra_b"])
+
+
+def test_quad_gravlens_adql_and_four_image_summary() -> None:
+    sql = build_quad_gravlens_adql(
+        sector_where=SOUTHERN_EXTRAGALACTIC_SECTORS[1][1],
+        limit=400,
+        min_components=3,
+        max_components=6,
+    )
+    assert "c.n_components BETWEEN 3 AND 6" in sql
+    assert "c.flag = 0" in sql
+    assert "ORDER BY" not in sql
+
+    # Synthetic 4-image Einstein-cross configuration (~1.6" diameter)
+    quad_df = pd.DataFrame(
+        [
+            {"lens_source_id": 5001, "source_id": 1, "name": "J0408-5354", "n_components": 4, "component_id": 1, "n_obs": 45, "ra": 62.0000, "dec": -53.0000, "g_mag": 18.9, "g_flux": 500.0, "is_quasar": True},
+            {"lens_source_id": 5001, "source_id": 2, "name": "J0408-5354", "n_components": 4, "component_id": 2, "n_obs": 40, "ra": 62.0003, "dec": -53.0002, "g_mag": 19.2, "g_flux": 380.0, "is_quasar": True},
+            {"lens_source_id": 5001, "source_id": 3, "name": "J0408-5354", "n_components": 4, "component_id": 3, "n_obs": 28, "ra": 61.9997, "dec": -53.0003, "g_mag": 19.8, "g_flux": 220.0, "is_quasar": False},
+            {"lens_source_id": 5001, "source_id": 4, "name": "J0408-5354", "n_components": 4, "component_id": 4, "n_obs": 18, "ra": 62.0001, "dec": -52.9997, "g_mag": 20.4, "g_flux": 125.0, "is_quasar": False},
+        ]
+    )
+    qsum = build_multiplet_summary(
+        quad_df, min_observed_components=3, max_pairwise_sep_arcsec=3.8, min_third_comp_n_obs=6
+    )
+    assert len(qsum) == 1
+    row = qsum.iloc[0]
+    assert row["n_components_observed"] == 4
+    assert row["quad_morphology"] == "QUAD_4PLUS"
+    assert pd.notna(row["g_mag_c"]) and pd.notna(row["g_mag_d"])
+    assert float(row["pairwise_max_sep_arcsec"]) < 2.5

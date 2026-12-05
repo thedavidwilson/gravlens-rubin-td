@@ -119,6 +119,13 @@ RUBIN_WIDE_WFD_SOUTH_FIELDS: tuple[SkyField, ...] = (
     SkyField("WFD-INDUS-GRUS", 326.000, -43.000, 8.0),
 )
 
+# Three contiguous Southern Extragalactic Caps (pure positive ra/dec index ranges, |b| >= ~22°, above LMC/SMC Dec -62°)
+SOUTHERN_EXTRAGALACTIC_SECTORS: tuple[tuple[str, str], ...] = (
+    ("SGC-WEST", "c.ra BETWEEN 305.0 AND 360.0 AND c.dec BETWEEN -62.0 AND 5.0"),
+    ("SGC-EAST", "c.ra BETWEEN 0.0 AND 72.0 AND c.dec BETWEEN -62.0 AND 5.0"),
+    ("NGC-SOUTH", "c.ra BETWEEN 145.0 AND 220.0 AND c.dec BETWEEN -30.0 AND 5.0"),
+)
+
 
 def _fields_where_clause(fields: list[SkyField] | tuple[SkyField, ...]) -> str:
     boxes: list[str] = []
@@ -167,6 +174,38 @@ def build_gravlens_adql(
 
     where_sql = "\n  AND ".join(clauses)
     return f"""SELECT TOP {int(row_limit)}
+    {select_cols}
+FROM gaiadr4.grav_lens_component AS c
+WHERE {where_sql}"""
+
+
+def build_quad_gravlens_adql(
+    *,
+    sector_where: str,
+    limit: int = 800,
+    min_components: int = 3,
+    max_components: int = 6,
+    g_mag_min: float = 16.0,
+    g_mag_max: float = 21.3,
+    min_n_obs: int = 12,
+    hesiod_mode: str = "scored",
+    min_hesiod_score: float = 0.35,
+) -> str:
+    """Build sector-indexed ADQL query for Southern 3- to 6-component GravLens quad/triple systems."""
+    select_cols = ",\n    ".join(f"c.{col}" for col in GRAVLENS_COMPONENT_COLUMNS)
+    clauses = [
+        f"({sector_where})",
+        f"c.n_components BETWEEN {int(min_components)} AND {int(max_components)}",
+        "c.flag = 0",
+        "c.is_quasar = 'true'",
+        f"c.g_mag BETWEEN {g_mag_min:.2f} AND {g_mag_max:.2f}",
+        f"c.n_obs >= {int(min_n_obs)}",
+    ]
+    if hesiod_mode == "scored":
+        clauses.append(f"c.hesiod_score_mean >= {min_hesiod_score:.4f}")
+    # Note: omit `IS NULL` predicate in TAP to avoid full-table scans; rely on `n_components BETWEEN 4 AND 6` instead!
+    where_sql = "\n  AND ".join(clauses)
+    return f"""SELECT TOP {int(limit)}
     {select_cols}
 FROM gaiadr4.grav_lens_component AS c
 WHERE {where_sql}"""
@@ -458,6 +497,9 @@ def build_multiplet_summary(
     min_comp_n_obs: int | None = None,
     min_g_mag_a: float | None = None,
     max_delta_g_mag: float | None = None,
+    min_observed_components: int = 2,
+    max_pairwise_sep_arcsec: float | None = None,
+    min_third_comp_n_obs: int | None = None,
 ) -> pd.DataFrame:
     """Collapse component-level GravLens rows into one geometry summary row per lens_source_id.
 
@@ -501,7 +543,7 @@ def build_multiplet_summary(
     records: list[dict] = []
     for lens_id, grp in components_df.groupby("lens_source_id", sort=False):
         clean_grp = _filter_transit_split_components(grp) if filter_transit_splits else grp
-        if len(clean_grp) < 2:
+        if len(clean_grp) < max(2, int(min_observed_components)):
             continue
         ordered = clean_grp.sort_values(
             by=["g_mag", "g_flux"], ascending=[True, False], na_position="last"
@@ -520,12 +562,23 @@ def build_multiplet_summary(
         sep_ab = float(np.hypot(dra_ab_arcsec, ddec_ab_arcsec))
         pa_ab = float(np.rad2deg(np.arctan2(dra_ab_arcsec, ddec_ab_arcsec)) % 360.0)
 
-        dra_all = (ordered["ra"].to_numpy(dtype=float) - ra_a) * cos_dec * 3600.0
-        ddec_all = (ordered["dec"].to_numpy(dtype=float) - dec_a) * 3600.0
+        ra_vec = ordered["ra"].to_numpy(dtype=float)
+        dec_vec = ordered["dec"].to_numpy(dtype=float)
+        dra_all = (ra_vec - ra_a) * cos_dec * 3600.0
+        ddec_all = (dec_vec - dec_a) * 3600.0
         max_sep = float(np.max(np.hypot(dra_all, ddec_all)))
+        pairwise_dra = (ra_vec[:, None] - ra_vec[None, :]) * cos_dec * 3600.0
+        pairwise_ddec = (dec_vec[:, None] - dec_vec[None, :]) * 3600.0
+        pairwise_max_sep = float(np.max(np.hypot(pairwise_dra, pairwise_ddec)))
 
         if not (min_separation_arcsec <= sep_ab <= max_separation_arcsec):
             continue
+        if max_pairwise_sep_arcsec is not None and pairwise_max_sep > max_pairwise_sep_arcsec:
+            continue
+        if min_third_comp_n_obs is not None and len(ordered) >= 3:
+            n_obs_c_val = float(ordered.iloc[2].get("n_obs", 0)) if pd.notna(ordered.iloc[2].get("n_obs")) else 0.0
+            if n_obs_c_val < min_third_comp_n_obs:
+                continue
 
         if min_comp_n_obs is not None:
             n_obs_a = float(comp_a.get("n_obs", 0)) if pd.notna(comp_a.get("n_obs")) else 0.0
@@ -595,13 +648,25 @@ def build_multiplet_summary(
                 or (sep_ab < 2.0)
             )
 
+        n_obs_clean = int(len(ordered))
+        if n_obs_clean >= 4:
+            quad_morph = "QUAD_4PLUS"
+        elif n_obs_clean == 3:
+            quad_morph = "CUSP_FOLD_TRIPLE" if sep_ab < 0.65 * pairwise_max_sep else "SYM_TRIPLE"
+        else:
+            quad_morph = "DOUBLE"
+
+        comp_c = ordered.iloc[2] if n_obs_clean >= 3 else None
+        comp_d = ordered.iloc[3] if n_obs_clean >= 4 else None
+
         records.append(
             {
                 "lens_source_id": int(lens_id),
                 "name": str(comp_a.get("name", "") or ""),
                 "flag": int(comp_a.get("flag", 0)) if pd.notna(comp_a.get("flag")) else 0,
-                "n_components_observed": int(len(ordered)),
-                "n_components_catalog": int(comp_a.get("n_components", len(ordered))),
+                "n_components_observed": n_obs_clean,
+                "n_components_catalog": int(comp_a.get("n_components", n_obs_clean)),
+                "quad_morphology": quad_morph,
                 "ra_center": ra_center,
                 "dec_center": dec_center,
                 "ra_a": ra_a,
@@ -612,6 +677,12 @@ def build_multiplet_summary(
                 "dec_b": dec_b,
                 "g_mag_b": g_mag_b,
                 "g_flux_b": g_flux_b,
+                "ra_c": float(comp_c["ra"]) if comp_c is not None else np.nan,
+                "dec_c": float(comp_c["dec"]) if comp_c is not None else np.nan,
+                "g_mag_c": float(comp_c["g_mag"]) if (comp_c is not None and pd.notna(comp_c.get("g_mag"))) else np.nan,
+                "ra_d": float(comp_d["ra"]) if comp_d is not None else np.nan,
+                "dec_d": float(comp_d["dec"]) if comp_d is not None else np.nan,
+                "g_mag_d": float(comp_d["g_mag"]) if (comp_d is not None and pd.notna(comp_d.get("g_mag"))) else np.nan,
                 "sep_ab_arcsec": sep_ab,
                 "pa_ab_deg": pa_ab,
                 "flux_ratio_ba": flux_ratio,
@@ -625,6 +696,7 @@ def build_multiplet_summary(
                 "redshift_qsoc": float(redshift_vals.iloc[0]) if not redshift_vals.empty else np.nan,
                 "wasserstein_distance_min": wass_min,
                 "max_sep_arcsec": max_sep,
+                "pairwise_max_sep_arcsec": pairwise_max_sep,
             }
         )
 
@@ -995,3 +1067,108 @@ class GaiaGravLensClient:
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_df.to_parquet(out_path, index=False)
         return out_df
+
+    def fetch_quad_candidates(
+        self,
+        *,
+        limit_per_sector: int = 350,
+        min_components: int = 3,
+        max_components: int = 6,
+        max_pairwise_sep_arcsec: float = 4.5,
+        min_hesiod_score: float | None = None,
+        min_third_comp_n_obs: int = 4,
+        min_g_mag_a: float = 16.5,
+        rubin_footprint_only: bool = True,
+        components_out: Path | None = None,
+        multiplets_out: Path | None = None,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Fetch Southern extragalactic 3- to 6-image compact GravLens quad/triple candidates."""
+        seed_frames: list[pd.DataFrame] = []
+        if rubin_footprint_only:
+            all_fields = [*RUBIN_EXPANDED_SOUTH_FIELDS, *RUBIN_WIDE_WFD_SOUTH_FIELDS]
+            # Query in two small field groups so each TAP call stays fast and non-truncated
+            for field_group in (all_fields[:7], all_fields[7:]):
+                box_sql = _fields_where_clause(field_group)[1:-1]
+                q_box = build_quad_gravlens_adql(
+                    sector_where=box_sql,
+                    limit=max(limit_per_sector * 3, 900),
+                    min_components=min_components,
+                    max_components=max_components,
+                    g_mag_min=min_g_mag_a,
+                    g_mag_max=self.cfg.g_mag_max,
+                    min_n_obs=self.cfg.min_n_obs,
+                    hesiod_mode="scored" if min_hesiod_score is not None else "any",
+                    min_hesiod_score=min_hesiod_score or 0.0,
+                )
+                dfb = self.run_adql(q_box)
+                if not dfb.empty:
+                    seed_frames.append(dfb)
+        else:
+            for _, sector_sql in SOUTHERN_EXTRAGALACTIC_SECTORS:
+                q_scored = build_quad_gravlens_adql(
+                    sector_where=sector_sql,
+                    limit=limit_per_sector,
+                    min_components=min_components,
+                    max_components=max_components,
+                    g_mag_min=min_g_mag_a,
+                    g_mag_max=self.cfg.g_mag_max,
+                    min_n_obs=max(15, self.cfg.min_n_obs),
+                    hesiod_mode="scored",
+                    min_hesiod_score=min_hesiod_score if min_hesiod_score is not None else 0.45,
+                )
+                df1 = self.run_adql(q_scored)
+                if not df1.empty:
+                    seed_frames.append(df1)
+
+                q_four = build_quad_gravlens_adql(
+                    sector_where=sector_sql,
+                    limit=max(limit_per_sector // 2, 120),
+                    min_components=max(4, min_components),
+                    max_components=max_components,
+                    g_mag_min=min_g_mag_a,
+                    g_mag_max=21.0,
+                    min_n_obs=20,
+                    hesiod_mode="any",
+                )
+                df2 = self.run_adql(q_four)
+                if not df2.empty:
+                    seed_frames.append(df2)
+
+        seed_df = (
+            pd.concat(seed_frames, ignore_index=True).drop_duplicates(subset=["lens_source_id", "source_id"])
+            if seed_frames
+            else pd.DataFrame()
+        )
+        components_df = self._enrich_components(
+            seed_df,
+            expand_siblings=True,
+            fetch_redshifts=True,
+            fetch_combinations=True,
+        )
+        multiplets_df = build_multiplet_summary(
+            components_df,
+            min_separation_arcsec=0.20,
+            max_separation_arcsec=max_pairwise_sep_arcsec,
+            filter_transit_splits=True,
+            min_observed_components=min_components,
+            max_pairwise_sep_arcsec=max_pairwise_sep_arcsec,
+            min_third_comp_n_obs=min_third_comp_n_obs,
+            min_g_mag_a=min_g_mag_a,
+        )
+        if not multiplets_df.empty:
+            # Prioritize 4+ clean images first, then color-consistent / HESIOD / Wasserstein
+            multiplets_df = multiplets_df.sort_values(
+                by=["n_components_observed", "is_color_consistent", "hesiod_score_max", "g_mag_a"],
+                ascending=[False, False, False, True],
+                na_position="last",
+            ).reset_index(drop=True)
+            keep_ids = set(multiplets_df["lens_source_id"])
+            components_df = components_df[components_df["lens_source_id"].isin(keep_ids)].reset_index(drop=True)
+
+        if components_out is not None:
+            components_out.parent.mkdir(parents=True, exist_ok=True)
+            components_df.to_parquet(components_out, index=False)
+        if multiplets_out is not None:
+            multiplets_out.parent.mkdir(parents=True, exist_ok=True)
+            multiplets_df.to_parquet(multiplets_out, index=False)
+        return components_df, multiplets_df
