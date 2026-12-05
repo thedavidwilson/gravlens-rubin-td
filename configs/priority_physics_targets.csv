@@ -1,0 +1,16 @@
+lens_source_id,name,cohort_role,known_delay_days,known_delay_err_days,known_delay_convention,known_delay_ref
+2624569027556830080,DR4Gaia223335.198-051628.65,Benchmark #4 (Cohort 2A),485.5,80.5,id12,Galluccio et al. 2026 (arXiv:2612.05683v1 Table 3)
+2598627665607607552,DR4Gaia222050.302-161814.01,Benchmark #8 (Cohort 2A),-17.9,26.1,id12,Galluccio et al. 2026 (arXiv:2612.05683v1 Table 3)
+4830236636170244480,DR4Gaia040710.230-500600.81,Blind Rediscovery #1 (DES J0407-5006),-128.4,3.7,abs_literature,TDCOSMO / DESmonitoring (Agnello et al.; Courbin et al.)
+4980009945443865600,DR4Gaia003227.054-452317.90,Benchmark #37 (Cohort 2A z=1.738),,,,Galluccio et al. 2026 (no published Gaia delay)
+6833020362068109824,DR4Gaia211541.261-185659.85,Benchmark #44 (Cohort 2A sep=0.75"),,,,Galluccio et al. 2026 (no published Gaia delay)
+6835936404342726400,DR4Gaia212225.773-162124.83,Blind Rediscovery #2 (PS J2122-1621 z=1.47),,,,Lemon et al. 2018 / Milliquas
+6896437096086855808,DR4Gaia210155.494-100027.08,Blind Rediscovery #3 (HST SNAP 17308 J2101-1000),,,,HST Program 17308 Visit S2
+6808927760200769792,DR4Gaia210231.676-211944.60,Unconfirmed Dossier #1 (z_qsoc=1.482),,,,Sweep #3 Top Lead
+6808273001025663488,DR4Gaia210419.549-211950.66,Unconfirmed Dossier #2 (ACCEPT_HIGH_PRIORITY),,,,Sweep #3 High Priority
+6886790569474006144,DR4Gaia205654.758-142725.22,Unconfirmed Dossier #3 (Equal-flux dG=0.22),,,,Sweep #4 Top Lead
+6900033534198022912,DR4Gaia203520.746-123039.72,Unconfirmed Dossier #4 (Opposite-sign flicker),,,,Sweep #4 Lead
+6804647632016468352,DR4Gaia211330.323-225259.06,Unconfirmed Dossier #5 (Sub-arcsec 0.86"),,,,Sweep #3 Lead
+2628119591123584000,DR4Gaia223151.251-031646.56,Unconfirmed Dossier #6 (High-z z_qsoc=3.198),,,,Sweep #3 High-z Lead
+4979532551238571136,DR4Gaia004422.166-444835.14,Unconfirmed Dossier #7 (ELAIS-S1 Wide),,,,Sweep #4 Lead
+2635814901205187840,DR4Gaia225746.704-052036.77,Cohort 3A Chromatic Check (ACCEPT_HIGH_PRIORITY),,,,Sweep #3 Chromatic Check

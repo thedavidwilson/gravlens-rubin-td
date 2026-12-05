@@ -1,6 +1,18 @@
 # Gaia DR4 `GravLens` × Vera C. Rubin Observatory — Spectroscopic & Imaging Follow-Up Dossiers
 
-Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions API over WCS-aligned Rubin Science/Template/Difference cutouts + Gaia DR4 multiplet astrometry/photometry + calibrated `gemini-decision-1` & `gemini-embedding-2` telemetry). All 7 candidates below are **unpublished / unconfirmed compact extragalactic strong-lens candidates** ($\theta_{AB} \in [0.86'', 2.14'']$) surfaced across Sweeps #3 and #4.
+Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions API over WCS-aligned Rubin Science/Template/Difference cutouts + Gaia DR4 multiplet astrometry/photometry + calibrated `gemini-decision-1` & `gemini-embedding-2` telemetry), and augmented with our **Immediate Physics Check** (`gaiadr4.grav_lens_observation` 2014–2020 space-resolved variability + DESI Legacy Survey DR10 Tractor/WISE/residual deflector audit).
+
+### Pre-Spectroscopy Physics Audit & Updated Observing Priority
+
+| Updated Rank | Candidate (`lens_source_id`) | $\theta_{AB}$ | $\mathrm{PA}_{AB}$ | $(W1-W2)_{\mathrm{Vega}}$ | DR10 Morphology & Colors | Physics Audit Disposition |
+|---|---|---:|---:|---:|---|---|
+| **Tier 1 — #1** | `DR4Gaia210231.676-211944.60` (`6808927760200769792`) | $2.11''$ | $221.7^\circ$ | **`+1.21`** | `PSF + PSF`, $\Delta i = 0.04$, $\Delta z = 0.03$, $z_{\mathrm{qsoc}} = 1.482$ | **Validated Tier-1 WISE AGN Pair** |
+| **Tier 1 — #2** | `DR4Gaia223151.251-031646.56` (`2628119591123584000`) | $1.40''$ | $268.1^\circ$ | `+0.41` ($z=3.2$) | `PSF + PSF`, $\Delta(g-r) = 0.06$, **`+3.1σ` inter-image red residual** | **Upgraded Tier-1 High-$z$ Lens Lead** |
+| **Tier 1 — #3** | `DR4Gaia211330.323-225259.06` (`6804647632016468352`) | $0.86''$ | $241.2^\circ$ | **`+1.42`** | `PSF + PSF`, $\Delta(g-i) = 0.25$, Gaia `minvar = 0.098`, `dlogvar = 0.11` | **Upgraded Tier-1 Sub-Arcsec WISE AGN Pair** |
+| **Tier 1 — #4** | `DR4Gaia205654.758-142725.22` (`6886790569474006144`) | $1.64''$ | $173.3^\circ$ | **`+1.10`** | `PSF + PSF`, $r = 18.10 / 18.30$, $\Delta(g-r) = 0.22$, `4.7σ` peak arc residual | **Validated Bright ($G=18.3$) WISE AGN Pair** |
+| **Tier 1 — #5** | `DR4Gaia203520.746-123039.72` (`6900033534198022912`) | $2.14''$ | $310.5^\circ$ | **`+1.10`** | `PSF + PSF`, blue $g-i = 0.27 / 0.85$, opposite-sign Rubin dual flicker | **Validated Tier-1 WISE AGN Pair** |
+| **Tier 2 — Caution** | `DR4Gaia210419.549-211950.66` (`6808273001025663488`) | $1.41''$ | $143.7^\circ$ | **`+1.15`** | `PSF + PSF`, strongly chromatic ($\Delta(g-z) = 1.96$), `dlogvar = 0.73` | **Reddened/Deflector-Blended vs. M-Dwarf Companion** |
+| **Demoted** | `DR4Gaia004422.166-444835.14` (`4979532551238571136`) | $2.07''$ | $144.2^\circ$ | `+0.57` | **`REX + SER`** ($r_B = 18.55$, $r_{\mathrm{eff}} = 0.73''$ Sérsic galaxy) | **Demoted — QSO + Early-Type Galaxy Projection** |
 
 ---
 
@@ -27,6 +39,10 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 * **High-Resolution Imaging:** Trigger AO or HST/JWST near-IR imaging to isolate the deflector galaxy between A and B.
 * **Photometry Cadence:** Monitor Rubin $i/z$ forced photometry every $3\text{–}4$ days across Year 1–2.
 
+### 5. Immediate Physics Check (Gaia DR4 Epochs + Legacy DR10)
+* **Legacy DR10 & WISE:** Confirmed `CLEAN_ACHROMATIC_WISE_AGN_PAIR` (`PSF + PSF`, strong mid-IR AGN excess $(W1 - W2)_{\mathrm{Vega}} = +1.21\text{ mag}$, nearly identical red magnitudes $i_A = 20.29, i_B = 20.25$ and $z_A = 20.19, z_B = 20.16$; peak red residual $4.0\sigma$).
+* **Gaia 2014–2020 Transits:** `25` and `20` binned epochs (`minvar = 0.045`, `dlogvar = 0.210`); modest 4.5% optical modulation during 2014–2020 leaves $\Delta t$ unconstrained in Gaia alone ($\Delta\mathrm{BIC} = -3.09$), making multi-band Rubin forced photometry decisive.
+
 ---
 
 ## 2. DR4Gaia210419.549-211950.66 (`6808273001025663488`) — Cohort 3A `ACCEPT_HIGH_PRIORITY`
@@ -44,6 +60,9 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 ### 4. Recommended Follow-Up Plan
 * **Spectroscopy:** Long-slit optical spectroscopy at $\mathrm{PA} = 143.7^\circ$ targeting C IV $\lambda 1549$, C III] $\lambda 1909$, and Mg II $\lambda 2799$.
 * **Imaging & Monitoring:** AO / space-based NIR imaging for deflector detection; multi-band Rubin $g, r, i$ forced photometry.
+
+### 5. Immediate Physics Check (Gaia DR4 Epochs + Legacy DR10)
+* **Chromatic Caution (`Tier 2`):** While WISE confirms a luminous mid-IR AGN ($(W1 - W2)_{\mathrm{Vega}} = +1.15\text{ mag}$), Legacy DR10 reveals a sharp optical color split between blue Component A ($g = 19.44, i = 19.29, z = 19.52$; $g - z = -0.08$) and red Component B ($g = 20.76, i = 19.10, z = 18.88$; $g - z = +1.88$, $\Delta(g - z) = 1.96\text{ mag}$) alongside discordant Gaia variance (`dlogvar = 0.725`). Long-slit spectroscopy along $\mathrm{PA} = 143.7^\circ$ is needed to test a heavily dust-reddened / lens-blended counter-image against a projected M-dwarf companion.
 
 ---
 
@@ -63,6 +82,9 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 * **Spectroscopy:** Rapid 2m–4m optical long-slit spectroscopy at $\mathrm{PA} = 173.3^\circ$ (bright enough at $G = 18.3$ for short exposure confirmation of Mg II / C III] / C IV).
 * **Imaging & Cadence:** High-resolution NIR imaging for the lensing galaxy and 3–4 day Rubin $griz$ forced photometry.
 
+### 5. Immediate Physics Check (Gaia DR4 Epochs + Legacy DR10)
+* **Legacy DR10 & WISE:** Confirmed `CLEAN_ACHROMATIC_WISE_AGN_PAIR` (`PSF + PSF`, $r_A = 18.10, r_B = 18.30$, $\Delta(g - r) = 0.22\text{ mag}$, strong WISE AGN excess $(W1 - W2)_{\mathrm{Vega}} = +1.10\text{ mag}$ ruling out a foreground stellar binary, plus a $4.7\sigma$ peak eastern residual feature). Optically quiet during Gaia 2014–2020 (`minvar = 0.012`) before brightening in 2026 Rubin `i`-band alerts.
+
 ---
 
 ## 4. DR4Gaia203520.746-123039.72 (`6900033534198022912`) — Cohort 4A Anti-Correlated Dual Flicker
@@ -81,6 +103,9 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 * **Spectroscopy:** Long-slit spectroscopy along $\mathrm{PA} = 310.5^\circ$ to verify identical quasar spectra on A and B.
 * **Pipeline Note:** Demonstrates why wide ($1.5''\text{–}2.5''$) opposite-sign dual-component residuals should inspect per-component monopolarity rather than relying solely on catalog-level `isDipole`.
 
+### 5. Immediate Physics Check (Gaia DR4 Epochs + Legacy DR10)
+* **Legacy DR10 & WISE:** Confirmed `CLEAN_ACHROMATIC_WISE_AGN_PAIR` (`PSF + PSF`, blue optical point sources $g_A = 20.13, i_A = 19.86$ and $g_B = 20.48, i_B = 19.63$ with strong WISE AGN excess $(W1 - W2)_{\mathrm{Vega}} = +1.10\text{ mag}$). Gaia 2014–2020 epochs (`30 / 29` binned transits) show gentle monotonic fading on A (`minvar = 0.036`) with a shallow positive $\Delta\ln\mathcal{L} = +1.19$ bump near $\Delta t_{AB} \approx +156 \pm 31\text{ d}$ ($\Delta\mathrm{BIC} = -1.70$).
+
 ---
 
 ## 5. DR4Gaia211330.323-225259.06 (`6804647632016468352`) — Cohort 3A Ultra-Compact Pair
@@ -96,6 +121,9 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 
 ### 4. Recommended Follow-Up Plan
 * **Spectroscopy & AO:** Good-seeing ($\le 0.7''$) or AO-fed spectroscopy along $\mathrm{PA} = 241.2^\circ$ plus HST/Euclid/JWST imaging.
+
+### 5. Immediate Physics Check (Gaia DR4 Epochs + Legacy DR10)
+* **Upgraded to Tier 1 — #3:** Legacy DR10 confirms `CLEAN_ACHROMATIC_WISE_AGN_PAIR` (`PSF + PSF`, $\Delta(g - i) = 0.25\text{ mag}$) with the **strongest WISE AGN dust excess in the entire 15-target sample** ($(W1 - W2)_{\mathrm{Vega}} = +1.42\text{ mag}$), and Gaia 2014–2020 transits show active, closely matched $\sim 10\%$ fractional variability across both components (`minvar = 0.098`, `dlogvar = 0.111`).
 
 ---
 
@@ -113,6 +141,9 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 ### 4. Recommended Follow-Up Plan
 * **Spectroscopy:** Optical long-slit along $\mathrm{PA} = 268.1^\circ$ targeting bright optical Ly$\alpha$ $\lambda 1216$ (at $5105\text{ \AA}$) and C IV $\lambda 1549$ (at $6503\text{ \AA}$).
 
+### 5. Immediate Physics Check (Gaia DR4 Epochs + Legacy DR10)
+* **Upgraded to Tier 1 — #2:** Legacy DR10 classifies this $z_{\mathrm{qsoc}} = 3.198$ pair as `ACHROMATIC_HIGHZ_QSO_PAIR_WITH_RESIDUAL` (`PSF + PSF` with virtually identical colors $\Delta(g - r) = 0.057\text{ mag}$ and $\Delta(g - z) = 0.102\text{ mag}$, expected $z = 3.2$ $(W1 - W2)_{\mathrm{Vega}} = +0.41$, matched Gaia variability `dlogvar = 0.089`, and a **`+3.12σ` positive red inter-image deflector residual** between A and B).
+
 ---
 
 ## 7. DR4Gaia004422.166-444835.14 (`4979532551238571136`) — Cohort 4A ELAIS-S1 DDF Pair
@@ -128,3 +159,6 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 
 ### 4. Recommended Follow-Up Plan
 * **Spectroscopy & Archival Check:** Long-slit spectroscopy along $\mathrm{PA} = 144.2^\circ$ and immediate cross-check against archival DES / Voice / Euclid ELAIS-S1 deep stacks for the intervening lens galaxy.
+
+### 5. Immediate Physics Check — **DEMOTED (`QSO_GALAXY_PAIR_PROJECTION`)**
+* **Contaminant / Projection Identified Prior to Spectroscopy:** Legacy DR10 Tractor resolves Component A (`REX`, $g = 20.72, r = 20.38, g - r = 0.34$) as a compact blue AGN projected $2.07''$ NW of the center of a bright extended early-type Sérsic galaxy (`B`, `SER`, $r_{\mathrm{eff}} = 0.73''$, $r = 18.55, z = 17.94, g - r = 0.93$). Gaia's narrow PSF window isolated the galaxy's core at $G_B = 21.06$. Demoted from two-image quasar spectroscopy unless deep Euclid / Rubin DDF stacks reveal a faint third counter-image SE of galaxy B.

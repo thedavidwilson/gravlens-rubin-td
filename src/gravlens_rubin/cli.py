@@ -37,8 +37,20 @@ from gravlens_rubin.io_gaia import (
     RUBIN_WIDE_WFD_SOUTH_FIELDS,
     GaiaGravLensClient,
     _filter_transit_split_components,
+    build_multiplet_summary,
+    prepare_gaia_epoch_lightcurve,
+)
+from gravlens_rubin.io_legacy import (
+    LegacySurveyDR10Client,
+    render_legacy_dr10_panel,
+    summarize_legacy_system,
+    unpack_cutout_fits_bytes,
 )
 from gravlens_rubin.io_rubin import FinkLSSTClient, build_pitt_google_xmatch_sql
+from gravlens_rubin.physics_plots import (
+    compute_shifted_overlap_and_corr,
+    render_gaia_epoch_delay_panel,
+)
 from gravlens_rubin.stamps import (
     compute_stamp_metrics,
     load_stamp_triplet,
@@ -1002,6 +1014,398 @@ def build_dossiers(
         encoding="utf-8",
     )
     console.print(f"[green]Synthesized {len(combined_sections)} candidate dossiers -> {combined_path}[/green]")
+
+
+@app.command("fetch-gaia-epochs")
+def fetch_gaia_epochs(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    targets_csv: Annotated[
+        Path, typer.Option("--targets-csv", help="CSV with lens_source_id column")
+    ] = Path("configs/priority_physics_targets.csv"),
+    components_out: Annotated[
+        Path, typer.Option("--components-out", help="Consolidated priority components Parquet")
+    ] = Path("data/raw/gaia_priority_components.parquet"),
+    multiplets_out: Annotated[
+        Path, typer.Option("--multiplets-out", help="Consolidated priority multiplets Parquet")
+    ] = Path("data/raw/gaia_priority_multiplets.parquet"),
+    observations_out: Annotated[
+        Path, typer.Option("--observations-out", help="Output Gaia DR4 transit observations Parquet")
+    ] = Path("data/raw/gaia_priority_observations.parquet"),
+) -> None:
+    """Fetch Gaia DR4 2014-2020 transit-level epoch photometry for priority GravLens targets."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    t_df = pd.read_csv(cfg.resolve_path(targets_csv))
+    target_ids = sorted(t_df["lens_source_id"].astype("int64").unique().tolist())
+
+    # Assemble local component rows first, fetching any missing lens_source_ids if needed
+    raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
+    comp_frames = [pd.read_parquet(p) for p in sorted(raw_dir.glob("*components*.parquet"))]
+    all_comp = (
+        pd.concat(comp_frames, ignore_index=True).drop_duplicates(subset=["lens_source_id", "source_id"])
+        if comp_frames
+        else pd.DataFrame()
+    )
+    sub_comp = (
+        all_comp[all_comp["lens_source_id"].isin(target_ids)].copy()
+        if not all_comp.empty
+        else pd.DataFrame()
+    )
+    comp_path = cfg.resolve_path(components_out)
+    mult_path = cfg.resolve_path(multiplets_out)
+    obs_path = cfg.resolve_path(observations_out)
+
+    with GaiaGravLensClient(cfg.gaia) as client:
+        missing_ids = sorted(set(target_ids) - set(sub_comp["lens_source_id"].unique() if not sub_comp.empty else []))
+        if missing_ids:
+            from gravlens_rubin.io_gaia import build_gravlens_by_lens_ids_adql
+
+            extra = client.run_adql(build_gravlens_by_lens_ids_adql(missing_ids))
+            extra_enriched = client._enrich_components(extra, expand_siblings=True)
+            sub_comp = pd.concat([sub_comp, extra_enriched], ignore_index=True).drop_duplicates(
+                subset=["lens_source_id", "source_id"]
+            )
+
+        comp_path.parent.mkdir(parents=True, exist_ok=True)
+        sub_comp.to_parquet(comp_path, index=False)
+        mult_df = build_multiplet_summary(
+            sub_comp, min_separation_arcsec=0.1, max_separation_arcsec=10.0, filter_transit_splits=True
+        )
+        mult_df.to_parquet(mult_path, index=False)
+
+        obs_df = client.fetch_observations_batch(target_ids, chunk_size=25, out_path=obs_path)
+
+    console.print(
+        f"[green]Fetched {len(obs_df)} Gaia DR4 transit observations across "
+        f"{obs_df['lens_source_id'].nunique() if not obs_df.empty else 0}/{len(target_ids)} targets -> {obs_path}[/green]"
+    )
+
+
+@app.command("fit-gaia-epochs")
+def fit_gaia_epochs(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    targets_csv: Annotated[
+        Path, typer.Option("--targets-csv", help="CSV with target roles and known delays")
+    ] = Path("configs/priority_physics_targets.csv"),
+    components: Annotated[
+        Path, typer.Option("--components", help="Priority components Parquet")
+    ] = Path("data/raw/gaia_priority_components.parquet"),
+    observations: Annotated[
+        Path, typer.Option("--observations", help="Priority Gaia observations Parquet")
+    ] = Path("data/raw/gaia_priority_observations.parquet"),
+    delay_bound: Annotated[float, typer.Option("--delay-bound", help="Max |delay| scan (days)")] = 600.0,
+    bin_width_days: Annotated[
+        float, typer.Option("--bin-width-days", help="Gaia transit-group bin width (days)")
+    ] = 2.0,
+    mad_sigma: Annotated[float, typer.Option("--mad-sigma", help="MAD outlier threshold")] = 4.5,
+    output: Annotated[
+        Path, typer.Option("--output", "-o", help="Output Parquet for Gaia epoch DRW fits")
+    ] = Path("data/processed/gaia_epoch_time_delay_fits.parquet"),
+    plots_dir: Annotated[
+        Path, typer.Option("--plots-dir", help="Directory for shifted LC + logL profile PNGs")
+    ] = Path("outputs/physics_check/gaia_epochs"),
+) -> None:
+    """Fit MAD-cleaned JAX tinygp DRW delays to space-resolved 2014-2020 Gaia DR4 G-band transits."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    t_df = pd.read_csv(cfg.resolve_path(targets_csv))
+    comp_df = pd.read_parquet(cfg.resolve_path(components))
+    obs_df = pd.read_parquet(cfg.resolve_path(observations))
+    p_dir = cfg.resolve_path(plots_dir)
+    p_dir.mkdir(parents=True, exist_ok=True)
+
+    n_steps = int(round(2.0 * delay_bound / 2.0)) + 1  # 2-day coarse grid + continuous L-BFGS-B polish
+    fit_rows: list[dict[str, object]] = []
+
+    for row in t_df.itertuples(index=False):
+        lid = int(row.lens_source_id)
+        name = str(row.name)
+        role = str(row.cohort_role)
+        known_dt = float(row.known_delay_days) if pd.notna(getattr(row, "known_delay_days", np.nan)) else None
+        known_err = (
+            float(row.known_delay_err_days) if pd.notna(getattr(row, "known_delay_err_days", np.nan)) else None
+        )
+        known_conv = str(getattr(row, "known_delay_convention", "") or "")
+
+        raw_lc, var_meta = prepare_gaia_epoch_lightcurve(obs_df, comp_df, lid)
+        binned = (
+            clean_and_bin_lightcurve(raw_lc, mad_sigma=mad_sigma, bin_width_days=bin_width_days)
+            if not raw_lc.empty
+            else raw_lc
+        )
+        n_bin_a = int((binned["component"] == "A").sum()) if not binned.empty else 0
+        n_bin_b = int((binned["component"] == "B").sum()) if not binned.empty else 0
+
+        rec: dict[str, object] = {
+            "lens_source_id": lid,
+            "name": name,
+            "cohort_role": role,
+            **var_meta,
+            "n_binned_a": n_bin_a,
+            "n_binned_b": n_bin_b,
+            "known_delay_days": known_dt if known_dt is not None else float("nan"),
+            "known_delay_err_days": known_err if known_err is not None else float("nan"),
+        }
+
+        if n_bin_a < 6 or n_bin_b < 6:
+            rec.update(
+                {
+                    "fit_quality": "SPARSE_GAIA_EPOCHS",
+                    "delay_ab_days": float("nan"),
+                    "delay_id12_days": float("nan"),
+                    "delay_err_days": float("nan"),
+                    "tau_days": float("nan"),
+                    "flux_ratio_drw": float("nan"),
+                    "delta_log_likelihood": float("nan"),
+                    "delta_bic": float("nan"),
+                    "shifted_overlap_days": 0.0,
+                    "pearson_r_shifted": float("nan"),
+                }
+            )
+            fit_rows.append(rec)
+            continue
+
+        init_r = float(var_meta.get("mean_g_flux_b", 1.0)) / max(float(var_meta.get("mean_g_flux_a", 1.0)), 1e-3)
+        init_r = float(np.clip(init_r, 0.1, 3.0))
+        res = fit_resolved_multiband_drw(
+            binned,
+            delay_min_days=-float(delay_bound),
+            delay_max_days=float(delay_bound),
+            delay_grid_steps=n_steps,
+            tau_min_days=15.0,
+            tau_max_days=2500.0,
+            microlensing_poly_order=1,
+            initial_flux_ratio=init_r,
+        )
+        overlap_d, corr_r = compute_shifted_overlap_and_corr(binned, res.delay_days)
+        id12_sign = int(var_meta.get("ab_to_id12_sign", 1))
+        delay_id12 = float(res.delay_days * id12_sign)
+
+        if overlap_d < 120.0:
+            quality = "SHORT_OVERLAP"
+        elif not res.is_interior_optimum:
+            quality = "BOUNDARY_HIT"
+        else:
+            quality = "CONVERGED"
+
+        render_gaia_epoch_delay_panel(
+            binned_lc=binned,
+            fit_res=res,
+            lens_source_id=lid,
+            name=name,
+            cohort_role=role,
+            ab_to_id12_sign=id12_sign,
+            minvar=float(var_meta.get("minvar", float("nan"))),
+            dlogvar=float(var_meta.get("dlogvar", float("nan"))),
+            known_delay_days=known_dt,
+            known_delay_err_days=known_err,
+            known_delay_convention=known_conv,
+            out_path=p_dir / f"{lid}_gaia_drw.png",
+        )
+
+        rec.update(
+            {
+                "fit_quality": quality,
+                "delay_ab_days": float(res.delay_days),
+                "delay_id12_days": delay_id12,
+                "delay_err_days": float(res.delay_err_days),
+                "tau_days": float(res.tau_days),
+                "flux_ratio_drw": float(res.flux_ratio),
+                "delta_log_likelihood": float(res.delta_log_likelihood),
+                "delta_bic": float(res.delta_bic),
+                "is_interior_optimum": bool(res.is_interior_optimum),
+                "hit_delay_bound": bool(res.hit_delay_bound),
+                "hit_tau_bound": bool(res.hit_tau_bound),
+                "shifted_overlap_days": float(overlap_d),
+                "pearson_r_shifted": float(corr_r),
+            }
+        )
+        fit_rows.append(rec)
+
+    out_df = pd.DataFrame(fit_rows)
+    out_path = cfg.resolve_path(output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_df.to_parquet(out_path, index=False)
+
+    tbl = Table(title="Gaia DR4 2014–2020 Space-Resolved Epoch DRW Time-Delay Fits")
+    for col in ("name", "n_binned_a", "n_binned_b", "minvar", "dlogvar", "delay_ab_days", "delay_id12_days", "delay_err_days", "delta_bic", "pearson_r_shifted", "fit_quality"):
+        tbl.add_column(col)
+    for r in fit_rows:
+        tbl.add_row(
+            str(r["name"]),
+            str(r["n_binned_a"]),
+            str(r["n_binned_b"]),
+            f"{float(r.get('minvar', np.nan)):.3f}",
+            f"{float(r.get('dlogvar', np.nan)):.3f}",
+            f"{float(r.get('delay_ab_days', np.nan)):+.1f}",
+            f"{float(r.get('delay_id12_days', np.nan)):+.1f}",
+            f"{float(r.get('delay_err_days', np.nan)):.1f}",
+            f"{float(r.get('delta_bic', np.nan)):+.2f}",
+            f"{float(r.get('pearson_r_shifted', np.nan)):+.2f}",
+            str(r["fit_quality"]),
+        )
+    console.print(tbl)
+    console.print(f"[green]Saved {len(out_df)} Gaia epoch DRW fits -> {out_path}[/green]")
+
+
+@app.command("fetch-legacy-dr10")
+def fetch_legacy_dr10(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    multiplets: Annotated[
+        Path, typer.Option("--multiplets", help="Priority multiplets Parquet")
+    ] = Path("data/raw/gaia_priority_multiplets.parquet"),
+    tractor_out: Annotated[
+        Path, typer.Option("--tractor-out", help="Output Legacy DR10 Tractor Parquet")
+    ] = Path("data/raw/legacy_dr10_tractor.parquet"),
+    cutouts_dir: Annotated[
+        Path, typer.Option("--cutouts-dir", help="Output directory for Legacy DR10 FITS cutouts")
+    ] = Path("data/raw/legacy_dr10_cutouts"),
+    pixscale: Annotated[float, typer.Option("--pixscale", help="Cutout pixel scale (arcsec/pix)")] = 0.20,
+    size_pix: Annotated[int, typer.Option("--size-pix", help="Cutout width in pixels")] = 60,
+) -> None:
+    """Fetch DESI Legacy Survey DR10 Tractor catalogs and coadd/model/residual FITS cutouts."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    mult_df = pd.read_parquet(cfg.resolve_path(multiplets))
+    c_dir = cfg.resolve_path(cutouts_dir)
+    c_dir.mkdir(parents=True, exist_ok=True)
+    t_path = cfg.resolve_path(tractor_out)
+
+    tractor_frames: list[pd.DataFrame] = []
+    n_cutouts = 0
+    with LegacySurveyDR10Client() as client:
+        for row in mult_df.itertuples(index=False):
+            lid = int(row.lens_source_id)
+            ra_mid = 0.5 * (float(row.ra_a) + float(row.ra_b))
+            dec_mid = 0.5 * (float(row.dec_a) + float(row.dec_b))
+            t_df = client.fetch_tractor_box(ra_mid, dec_mid, half_size_arcsec=8.0, lens_source_id=lid)
+            if not t_df.empty:
+                tractor_frames.append(t_df)
+            for layer in ("ls-dr10", "ls-dr10-model", "ls-dr10-resid"):
+                raw_fits = client.fetch_cutout_fits(
+                    ra_mid, dec_mid, layer=layer, pixscale_arcsec=pixscale, size_pix=size_pix
+                )
+                if raw_fits and len(raw_fits) > 500:
+                    (c_dir / f"{lid}_{layer}.fits").write_bytes(raw_fits)
+                    n_cutouts += 1
+
+    all_tractor = pd.concat(tractor_frames, ignore_index=True) if tractor_frames else pd.DataFrame()
+    t_path.parent.mkdir(parents=True, exist_ok=True)
+    all_tractor.to_parquet(t_path, index=False)
+    console.print(
+        f"[green]Fetched {len(all_tractor)} Tractor sources and {n_cutouts} DR10 FITS cutouts -> {c_dir}[/green]"
+    )
+
+
+@app.command("analyze-legacy-dr10")
+def analyze_legacy_dr10(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    targets_csv: Annotated[
+        Path, typer.Option("--targets-csv", help="Priority target manifest CSV")
+    ] = Path("configs/priority_physics_targets.csv"),
+    multiplets: Annotated[
+        Path, typer.Option("--multiplets", help="Priority multiplets Parquet")
+    ] = Path("data/raw/gaia_priority_multiplets.parquet"),
+    tractor: Annotated[
+        Path, typer.Option("--tractor", help="Legacy DR10 Tractor Parquet")
+    ] = Path("data/raw/legacy_dr10_tractor.parquet"),
+    cutouts_dir: Annotated[
+        Path, typer.Option("--cutouts-dir", help="Directory containing Legacy DR10 FITS cutouts")
+    ] = Path("data/raw/legacy_dr10_cutouts"),
+    pixscale: Annotated[float, typer.Option("--pixscale", help="Cutout pixel scale (arcsec/pix)")] = 0.20,
+    output: Annotated[
+        Path, typer.Option("--output", "-o", help="Output Legacy DR10 physics summary Parquet")
+    ] = Path("data/processed/legacy_dr10_summary.parquet"),
+    plots_dir: Annotated[
+        Path, typer.Option("--plots-dir", help="Output directory for 3-panel DR10 PNGs")
+    ] = Path("outputs/physics_check/legacy_dr10"),
+) -> None:
+    """Analyze Legacy Survey DR10 Tractor morphology, WISE AGN colors, and red deflector residuals."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    manifest_df = pd.read_csv(cfg.resolve_path(targets_csv))
+    mult_df = pd.read_parquet(cfg.resolve_path(multiplets))
+    tractor_df = pd.read_parquet(cfg.resolve_path(tractor)) if cfg.resolve_path(tractor).exists() else pd.DataFrame()
+    c_dir = cfg.resolve_path(cutouts_dir)
+    p_dir = cfg.resolve_path(plots_dir)
+    p_dir.mkdir(parents=True, exist_ok=True)
+
+    merged = manifest_df[["lens_source_id", "cohort_role"]].merge(mult_df, on="lens_source_id", how="left")
+    summaries: list[dict[str, object]] = []
+
+    for row in merged.itertuples(index=False):
+        lid = int(row.lens_source_id)
+        name = str(row.name)
+        ra_a, dec_a = float(row.ra_a), float(row.dec_a)
+        ra_b, dec_b = float(row.ra_b), float(row.dec_b)
+
+        sub_t = (
+            tractor_df[tractor_df["lens_source_id"] == lid].copy()
+            if (not tractor_df.empty and "lens_source_id" in tractor_df.columns)
+            else pd.DataFrame()
+        )
+        coadd_f = c_dir / f"{lid}_ls-dr10.fits"
+        model_f = c_dir / f"{lid}_ls-dr10-model.fits"
+        resid_f = c_dir / f"{lid}_ls-dr10-resid.fits"
+
+        coadd_b, wcs_c = unpack_cutout_fits_bytes(coadd_f.read_bytes()) if coadd_f.exists() else ({}, None)
+        model_b, _ = unpack_cutout_fits_bytes(model_f.read_bytes()) if model_f.exists() else ({}, None)
+        resid_b, wcs_r = unpack_cutout_fits_bytes(resid_f.read_bytes()) if resid_f.exists() else ({}, None)
+        wcs_2d = wcs_r or wcs_c
+
+        s = summarize_legacy_system(
+            sub_t,
+            lens_source_id=lid,
+            name=name,
+            ra_a=ra_a,
+            dec_a=dec_a,
+            ra_b=ra_b,
+            dec_b=dec_b,
+            resid_bands=resid_b,
+            wcs_2d=wcs_2d,
+            pixscale_arcsec=pixscale,
+        )
+        s["cohort_role"] = str(row.cohort_role)
+        summaries.append(s)
+
+        if coadd_b:
+            render_legacy_dr10_panel(
+                coadd_bands=coadd_b,
+                model_bands=model_b,
+                resid_bands=resid_b,
+                wcs_2d=wcs_2d,
+                tractor_df=sub_t,
+                summary=s,
+                ra_a=ra_a,
+                dec_a=dec_a,
+                ra_b=ra_b,
+                dec_b=dec_b,
+                out_path=p_dir / f"{lid}_dr10.png",
+                pixscale_arcsec=pixscale,
+            )
+
+    out_df = pd.DataFrame(summaries)
+    out_path = cfg.resolve_path(output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_df.to_parquet(out_path, index=False)
+
+    tbl = Table(title="DESI Legacy Survey DR10 Deflector, Color & WISE AGN Audit")
+    for col in ("name", "type_a", "type_b", "g_minus_r_a", "g_minus_r_b", "w1_minus_w2_vega", "has_third_inter_source", "inter_resid_red_snr", "legacy_verdict"):
+        tbl.add_column(col)
+    for s in summaries:
+        tbl.add_row(
+            str(s["name"]),
+            str(s["type_a"]),
+            str(s["type_b"]),
+            f"{float(s.get('g_minus_r_a', np.nan)):.2f}",
+            f"{float(s.get('g_minus_r_b', np.nan)):.2f}",
+            f"{float(s.get('w1_minus_w2_vega', np.nan)):.2f}",
+            str(s["has_third_inter_source"]),
+            f"{float(s.get('inter_resid_red_snr', np.nan)):+.1f}",
+            str(s["legacy_verdict"]),
+        )
+    console.print(tbl)
+    console.print(f"[green]Saved {len(out_df)} Legacy Survey DR10 summaries -> {out_path}[/green]")
 
 
 @app.command("export-bq-sql")

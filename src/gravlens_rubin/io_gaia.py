@@ -50,6 +50,34 @@ GRAVLENS_COMPONENT_COLUMNS = [
     "is_quasar",
 ]
 
+# Gaia DR4 epoch zero-point: JD 2455197.5 = MJD 55197.0 (2010-01-01T00:00:00 TCB)
+GAIA_EPOCH_ZERO_MJD = 55197.0
+
+GRAVLENS_OBSERVATION_COLUMNS = [
+    "lens_source_id",
+    "source_id",
+    "transit_id",
+    "component_id",
+    "observation_id",
+    "ra",
+    "ra_error",
+    "dec",
+    "dec_error",
+    "g_flux",
+    "g_flux_error",
+    "g_mag",
+    "bp_flux",
+    "bp_flux_error",
+    "bp_flag",
+    "rp_flux",
+    "rp_flux_error",
+    "rp_flag",
+    "raw_g_flux",
+    "raw_g_flux_error",
+    "raw_g_mag",
+    "epoch",
+]
+
 
 @dataclass(frozen=True)
 class SkyField:
@@ -233,25 +261,165 @@ WHERE lens_source_id IN ({id_list})"""
 
 def build_gravlens_observations_adql(lens_source_id: int) -> str:
     """Fetch Gaia DR4 2014-2020 transit-level epoch photometry for one GravLens multiplet."""
+    select_cols = ",\n    ".join(GRAVLENS_OBSERVATION_COLUMNS)
     return f"""SELECT
-    lens_source_id,
-    source_id,
-    transit_id,
-    component_id,
-    observation_id,
-    ra,
-    ra_error,
-    dec,
-    dec_error,
-    g_flux,
-    g_flux_error,
-    g_mag,
-    bp_flux,
-    rp_flux,
-    epoch
+    {select_cols}
 FROM gaiadr4.grav_lens_observation
-WHERE lens_source_id = {int(lens_source_id)}
-ORDER BY component_id, epoch"""
+WHERE lens_source_id = {int(lens_source_id)}"""
+
+
+def build_gravlens_observations_batch_adql(lens_source_ids: list[int]) -> str:
+    """Fetch Gaia DR4 2014-2020 transit-level epoch photometry for a batch of GravLens multiplets."""
+    if not lens_source_ids:
+        raise ValueError("lens_source_ids must be non-empty.")
+    id_list = ", ".join(str(int(sid)) for sid in lens_source_ids)
+    select_cols = ",\n    ".join(GRAVLENS_OBSERVATION_COLUMNS)
+    return f"""SELECT
+    {select_cols}
+FROM gaiadr4.grav_lens_observation
+WHERE lens_source_id IN ({id_list})"""
+
+
+def prepare_gaia_epoch_lightcurve(
+    obs_df: pd.DataFrame,
+    components_df: pd.DataFrame,
+    lens_source_id: int,
+    *,
+    use_raw_fallback: bool = True,
+) -> tuple[pd.DataFrame, dict[str, object]]:
+    """Map Gaia DR4 transit observations for a multiplet onto Components A & B and compute variability metrics.
+
+    Computes `mjd = epoch + 55197.0` and the exact `arXiv:2612.05683v1` Section 5 variability
+    diagnostics (`minvar` and `dlogvar`), plus the sign factor mapping our brightest-first `(A, B)`
+    convention onto `arXiv:2612.05683v1` Table 3's `(source_id_1 < source_id_2)` ordering.
+    """
+    comp_grp = components_df[components_df["lens_source_id"] == int(lens_source_id)].copy()
+    comp_grp = _filter_transit_split_components(comp_grp)
+    if len(comp_grp) < 2:
+        return pd.DataFrame(columns=["mjd", "flux", "flux_err", "band", "component"]), {
+            "lens_source_id": int(lens_source_id),
+            "status": "INSUFFICIENT_COMPONENTS",
+        }
+
+    ordered = comp_grp.sort_values(
+        by=["g_mag", "g_flux"], ascending=[True, False], na_position="last"
+    ).reset_index(drop=True)
+    comp_a = ordered.iloc[0]
+    comp_b = ordered.iloc[1]
+    sid_a = int(comp_a["source_id"])
+    sid_b = int(comp_b["source_id"])
+    cid_a = int(comp_a["component_id"])
+    cid_b = int(comp_b["component_id"])
+    # In arXiv:2612.05683v1, pairs have source_id_1 < source_id_2 and shift source_id_1 by +Delta_t
+    id12_sign = 1 if sid_a < sid_b else -1
+
+    sub_obs = obs_df[obs_df["lens_source_id"] == int(lens_source_id)].copy()
+    if sub_obs.empty:
+        return pd.DataFrame(columns=["mjd", "flux", "flux_err", "band", "component"]), {
+            "lens_source_id": int(lens_source_id),
+            "source_id_a": sid_a,
+            "source_id_b": sid_b,
+            "component_id_a": cid_a,
+            "component_id_b": cid_b,
+            "ab_to_id12_sign": id12_sign,
+            "status": "NO_OBSERVATIONS",
+        }
+
+    rows: list[pd.DataFrame] = []
+    stats: dict[str, float] = {}
+    for label, sid in (("A", sid_a), ("B", sid_b)):
+        c_obs = sub_obs[sub_obs["source_id"] == sid].copy()
+        if c_obs.empty:
+            stats[f"n_raw_{label.lower()}"] = 0
+            stats[f"frac_var_{label.lower()}"] = float("nan")
+            stats[f"excess_var_{label.lower()}"] = float("nan")
+            continue
+
+        cal_valid = c_obs["g_flux"].notna() & c_obs["g_flux_error"].notna() & (c_obs["g_flux_error"] > 0)
+        if int(cal_valid.sum()) >= 5 or not use_raw_fallback or "raw_g_flux" not in c_obs.columns:
+            use_df = c_obs.loc[cal_valid].copy()
+            flux_col, err_col, flux_source = "g_flux", "g_flux_error", "calibrated_g"
+        else:
+            raw_valid = (
+                c_obs["raw_g_flux"].notna()
+                & c_obs["raw_g_flux_error"].notna()
+                & (c_obs["raw_g_flux_error"] > 0)
+            )
+            use_df = c_obs.loc[raw_valid].copy()
+            flux_col, err_col, flux_source = "raw_g_flux", "raw_g_flux_error", "raw_vpu_g"
+
+        use_df = use_df[use_df["epoch"].notna()].copy()
+        stats[f"n_raw_{label.lower()}"] = int(len(use_df))
+        stats[f"flux_source_{label.lower()}"] = flux_source  # type: ignore[assignment]
+        if use_df.empty:
+            stats[f"frac_var_{label.lower()}"] = float("nan")
+            stats[f"excess_var_{label.lower()}"] = float("nan")
+            continue
+
+        f_arr = use_df[flux_col].to_numpy(dtype=float)
+        e_arr = use_df[err_col].to_numpy(dtype=float)
+        f_mean = float(np.mean(f_arr))
+        f_std = float(np.std(f_arr, ddof=1)) if len(f_arr) >= 2 else 0.0
+        frac_var = float(f_std / f_mean) if f_mean > 0 else float("nan")
+        excess_var2 = max(f_std**2 - float(np.mean(e_arr**2)), 0.0)
+        excess_frac = float(np.sqrt(excess_var2) / f_mean) if f_mean > 0 else float("nan")
+        stats[f"frac_var_{label.lower()}"] = frac_var
+        stats[f"excess_var_{label.lower()}"] = excess_frac
+        stats[f"mean_flux_{label.lower()}"] = f_mean
+
+        rows.append(
+            pd.DataFrame(
+                {
+                    "mjd": use_df["epoch"].to_numpy(dtype=float) + GAIA_EPOCH_ZERO_MJD,
+                    "flux": f_arr,
+                    "flux_err": e_arr,
+                    "band": "G",
+                    "component": label,
+                }
+            )
+        )
+
+    lc_df = (
+        pd.concat(rows, ignore_index=True).sort_values("mjd").reset_index(drop=True)
+        if rows
+        else pd.DataFrame(columns=["mjd", "flux", "flux_err", "band", "component"])
+    )
+
+    fv_a = float(stats.get("frac_var_a", float("nan")))
+    fv_b = float(stats.get("frac_var_b", float("nan")))
+    if np.isfinite(fv_a) and np.isfinite(fv_b) and fv_a > 0 and fv_b > 0:
+        minvar = float(min(fv_a, fv_b))
+        dlogvar = float(abs(np.log10(fv_a) - np.log10(fv_b)))
+    else:
+        minvar = float("nan")
+        dlogvar = float("nan")
+
+    mjd_span = float(lc_df["mjd"].max() - lc_df["mjd"].min()) if len(lc_df) >= 2 else 0.0
+    summary: dict[str, object] = {
+        "lens_source_id": int(lens_source_id),
+        "source_id_a": sid_a,
+        "source_id_b": sid_b,
+        "component_id_a": cid_a,
+        "component_id_b": cid_b,
+        "ab_to_id12_sign": id12_sign,
+        "n_raw_a": int(stats.get("n_raw_a", 0)),
+        "n_raw_b": int(stats.get("n_raw_b", 0)),
+        "flux_source_a": str(stats.get("flux_source_a", "none")),
+        "flux_source_b": str(stats.get("flux_source_b", "none")),
+        "mean_g_flux_a": float(stats.get("mean_flux_a", float("nan"))),
+        "mean_g_flux_b": float(stats.get("mean_flux_b", float("nan"))),
+        "frac_var_a": fv_a,
+        "frac_var_b": fv_b,
+        "excess_frac_var_a": float(stats.get("excess_var_a", float("nan"))),
+        "excess_frac_var_b": float(stats.get("excess_var_b", float("nan"))),
+        "minvar": minvar,
+        "dlogvar": dlogvar,
+        "mjd_min": float(lc_df["mjd"].min()) if not lc_df.empty else float("nan"),
+        "mjd_max": float(lc_df["mjd"].max()) if not lc_df.empty else float("nan"),
+        "baseline_days": mjd_span,
+        "status": "OK" if (int(stats.get("n_raw_a", 0)) >= 5 and int(stats.get("n_raw_b", 0)) >= 5) else "SPARSE",
+    }
+    return lc_df, summary
 
 
 def compute_bprp_asinh(bp_flux: float, rp_flux: float) -> float:
@@ -796,4 +964,34 @@ class GaiaGravLensClient:
 
     def fetch_observations(self, lens_source_id: int) -> pd.DataFrame:
         """Fetch transit-level Gaia DR4 epoch observations for one GravLens multiplet."""
-        return self.run_adql(build_gravlens_observations_adql(lens_source_id))
+        df = self.run_adql(build_gravlens_observations_adql(lens_source_id))
+        if not df.empty and {"component_id", "epoch"} <= set(df.columns):
+            df = df.sort_values(["component_id", "epoch"]).reset_index(drop=True)
+        return df
+
+    def fetch_observations_batch(
+        self,
+        lens_source_ids: list[int],
+        *,
+        chunk_size: int = 25,
+        out_path: Path | None = None,
+    ) -> pd.DataFrame:
+        """Fetch transit-level Gaia DR4 epoch observations for multiple GravLens systems."""
+        unique_ids = sorted({int(x) for x in lens_source_ids})
+        frames: list[pd.DataFrame] = []
+        for chunk in _chunked(unique_ids, chunk_size):
+            df_chunk = self.run_adql(build_gravlens_observations_batch_adql(chunk))
+            if not df_chunk.empty:
+                frames.append(df_chunk)
+        out_df = (
+            pd.concat(frames, ignore_index=True)
+            .drop_duplicates(subset=["lens_source_id", "source_id", "observation_id"])
+            .sort_values(["lens_source_id", "component_id", "epoch"])
+            .reset_index(drop=True)
+            if frames
+            else pd.DataFrame(columns=GRAVLENS_OBSERVATION_COLUMNS)
+        )
+        if out_path is not None:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_df.to_parquet(out_path, index=False)
+        return out_df
