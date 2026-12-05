@@ -66,6 +66,77 @@ class DelayedMultiBandDRWKernel(kernels.Kernel):
         return same_comp * s1 * s2 * jnp.exp(-jnp.abs(t1 - t2) / self.tau)
 
 
+class MicrolensedMultiBandDRWKernel(kernels.Kernel):
+    """Joint multi-band time-delayed DRW + twice-differentiable Matérn-5/2 microlensing GP kernel.
+
+    Models observed variations across arbitrary survey bands (e.g. Gaia G in e-/s + Rubin ugrizy in nJy) as:
+      K_total = K_intrinsic_DRW(t_eff; tau, band_amps, flux_ratio) + I(c1=1, c2=1) * K_micro_Mat52(dt; sigma_micro, tau_micro)
+    Matérn-5/2 is twice-differentiable (zero linear |dt| cusp at dt -> 0), making it locally orthogonal in
+    roughness to the C^0 Ornstein-Uhlenbeck DRW cusp while capturing smooth stellar microlensing caustics.
+    Both coupled (H1) and uncoupled (H0) hypotheses share the exact same marginal Matérn-5/2 microlensing
+    covariance on Component B so single-component flexibility matches identically under H1 and H0.
+    """
+
+    tau: jax.Array
+    band_amps: jax.Array
+    flux_ratio: jax.Array
+    delay: jax.Array
+    sigma_micro: jax.Array
+    tau_micro: jax.Array
+    coupled: bool
+
+    def __init__(
+        self,
+        tau: jax.Array,
+        band_amps: jax.Array,
+        flux_ratio: jax.Array,
+        delay: jax.Array,
+        sigma_micro: jax.Array,
+        tau_micro: jax.Array,
+        *,
+        coupled: bool = True,
+    ) -> None:
+        self.tau = tau
+        self.band_amps = band_amps
+        self.flux_ratio = flux_ratio
+        self.delay = delay
+        self.sigma_micro = sigma_micro
+        self.tau_micro = tau_micro
+        self.coupled = coupled
+
+    def evaluate(
+        self,
+        X1: tuple[jax.Array, jax.Array, jax.Array],
+        X2: tuple[jax.Array, jax.Array, jax.Array],
+    ) -> jax.Array:
+        t1, c1, b1 = X1
+        t2, c2, b2 = X2
+        a1 = self.band_amps[b1]
+        a2 = self.band_amps[b2]
+        s1 = a1 * jnp.where(c1 == 1, self.flux_ratio, 1.0)
+        s2 = a2 * jnp.where(c2 == 1, self.flux_ratio, 1.0)
+
+        if self.coupled:
+            t1_eff = t1 - jnp.where(c1 == 1, self.delay, 0.0)
+            t2_eff = t2 - jnp.where(c2 == 1, self.delay, 0.0)
+            k_int = s1 * s2 * jnp.exp(-jnp.abs(t1_eff - t2_eff) / self.tau)
+        else:
+            same_comp = jnp.where(c1 == c2, 1.0, 0.0)
+            k_int = same_comp * s1 * s2 * jnp.exp(-jnp.abs(t1 - t2) / self.tau)
+
+        both_b = jnp.where((c1 == 1) & (c2 == 1), 1.0, 0.0)
+        r_mat = jnp.sqrt(5.0) * jnp.abs(t1 - t2) / self.tau_micro
+        k_micro = (
+            both_b
+            * (self.sigma_micro**2)
+            * a1
+            * a2
+            * (1.0 + r_mat + (r_mat**2) / 3.0)
+            * jnp.exp(-r_mat)
+        )
+        return k_int + k_micro
+
+
 class BlendedEchoDRWKernel(kernels.Kernel):
     """Exact delayed-mixture DRW kernel for spatially blended Rubin light curves.
 
@@ -121,6 +192,39 @@ class TimeDelayFitResult:
     hit_tau_bound: bool = False
     hit_flux_ratio_bound: bool = False
     is_interior_optimum: bool = True
+    sigma_micro: float = 0.0
+    tau_micro_days: float = float("nan")
+
+
+def _compute_per_band_scales(
+    y_raw: np.ndarray,
+    y_err_raw: np.ndarray,
+    comp_idx_np: np.ndarray,
+    band_idx_np: np.ndarray,
+    n_bands: int,
+) -> np.ndarray:
+    """Compute a single shared scale per band across A & B after removing per-(component, band) means.
+
+    Preserves the exact physical magnification ratio `f_B / f_A` within every band while allowing
+    heterogeneous multi-survey flux units (e.g. Gaia G in e-/s and Rubin ugrizy in nJy) to share O(1)
+    dimensionless GP hyperparameters.
+    """
+    scales = np.ones(n_bands, dtype=np.float64)
+    for b in range(n_bands):
+        b_mask = band_idx_np == b
+        if not np.any(b_mask):
+            continue
+        resids: list[np.ndarray] = []
+        for c in (0, 1):
+            cb_mask = b_mask & (comp_idx_np == c)
+            if np.any(cb_mask):
+                vals = y_raw[cb_mask]
+                resids.append(vals - float(np.median(vals)))
+        r_all = np.concatenate(resids) if resids else y_raw[b_mask]
+        disp = float(np.std(r_all)) if len(r_all) >= 2 else 0.0
+        err_med = float(np.median(y_err_raw[b_mask]))
+        scales[b] = max(disp, err_med, 1e-6)
+    return scales
 
 
 def _build_design_matrix(
@@ -308,15 +412,13 @@ def fit_resolved_multiband_drw(
 
     y_raw = df["flux"].to_numpy(dtype=np.float64)
     y_err_raw = df["flux_err"].to_numpy(dtype=np.float64)
-    # Normalize flux units for well-conditioned GP hyperparameters
-    flux_scale = float(np.std(y_raw))
-    if flux_scale <= 0:
-        flux_scale = 1.0
-    y = jnp.asarray(y_raw / flux_scale)
-    yerr2 = jnp.asarray((y_err_raw / flux_scale) ** 2)
-
     comp_idx_np = (df["component"] == "B").to_numpy(dtype=np.int32)
     band_idx_np = df["band"].astype(str).map(band_to_idx).to_numpy(dtype=np.int32)
+
+    band_scales = _compute_per_band_scales(y_raw, y_err_raw, comp_idx_np, band_idx_np, n_bands)
+    obs_scales = band_scales[band_idx_np]
+    y = jnp.asarray(y_raw / obs_scales)
+    yerr2 = jnp.asarray((y_err_raw / obs_scales) ** 2)
     design_np = _build_design_matrix(
         t_norm,
         comp_idx_np,
@@ -431,7 +533,7 @@ def fit_resolved_multiband_drw(
     delta_bic = 2.0 * delta_ll - np.log(len(df))
 
     band_amps = {
-        band: float(np.exp(best_params[3 + i]) * flux_scale)
+        band: float(np.exp(best_params[3 + i]) * band_scales[i])
         for i, band in enumerate(bands)
     }
     tau_fit = float(np.exp(best_params[0]))
@@ -458,6 +560,336 @@ def fit_resolved_multiband_drw(
         hit_flux_ratio_bound=hit_ratio,
         is_interior_optimum=not (hit_delay or hit_tau or hit_ratio),
     )
+
+
+def fit_microlensed_multiband_drw(
+    lc_df: pd.DataFrame,
+    *,
+    delay_min_days: float = -600.0,
+    delay_max_days: float = 600.0,
+    delay_grid_steps: int = 601,
+    tau_min_days: float = 15.0,
+    tau_max_days: float = 2500.0,
+    tau_micro_min_days: float = 220.0,
+    tau_micro_max_days: float = 3000.0,
+    microlensing_poly_order: int = 0,
+    initial_flux_ratio: float | None = None,
+) -> TimeDelayFitResult:
+    """Fit a joint multi-band DRW + smooth Matérn-3/2 stochastic microlensing GP across surveys.
+
+    Designed for long multi-survey baselines (e.g. 12-year Gaia DR4 G + Vera C. Rubin ugrizy)
+    where slow stellar microlensing caustics modulate Component B while fast intrinsic AGN
+    variations correlate across A and B at cosmological lag `delay_days`.
+    """
+    required = {"mjd", "flux", "flux_err", "band", "component"}
+    missing = required - set(lc_df.columns)
+    if missing:
+        raise ValueError(f"lc_df missing required columns: {sorted(missing)}")
+
+    df = lc_df.dropna(subset=["mjd", "flux", "flux_err", "band", "component"]).copy()
+    df = df[df["component"].isin(["A", "B"])].sort_values("mjd").reset_index(drop=True)
+    if len(df) < 8 or df["component"].nunique() < 2:
+        raise ValueError("Need at least 8 total epochs spanning both components A and B.")
+
+    bands = sorted(df["band"].astype(str).unique().tolist())
+    band_to_idx = {b: i for i, b in enumerate(bands)}
+    n_bands = len(bands)
+
+    t_raw = df["mjd"].to_numpy(dtype=np.float64)
+    t0 = float(np.median(t_raw))
+    t_centered = t_raw - t0
+    t_scale = max(float(np.ptp(t_centered)) / 2.0, 1.0)
+    t_norm = t_centered / t_scale
+
+    y_raw = df["flux"].to_numpy(dtype=np.float64)
+    y_err_raw = df["flux_err"].to_numpy(dtype=np.float64)
+    comp_idx_np = (df["component"] == "B").to_numpy(dtype=np.int32)
+    band_idx_np = df["band"].astype(str).map(band_to_idx).to_numpy(dtype=np.int32)
+
+    band_scales = _compute_per_band_scales(y_raw, y_err_raw, comp_idx_np, band_idx_np, n_bands)
+    obs_scales = band_scales[band_idx_np]
+    y = jnp.asarray(y_raw / obs_scales)
+    yerr2 = jnp.asarray((y_err_raw / obs_scales) ** 2)
+
+    design_np = _build_design_matrix(
+        t_norm,
+        comp_idx_np,
+        band_idx_np,
+        n_bands,
+        include_second_component=True,
+        microlensing_poly_order=microlensing_poly_order,
+    )
+    X = (jnp.asarray(t_centered), jnp.asarray(comp_idx_np), jnp.asarray(band_idx_np))
+    design = jnp.asarray(design_np)
+
+    # params = [log_tau, log_r, log_jitter, log_sigma_micro, log_tau_micro, log_band_amps...]
+    @jax.jit
+    def log_like_coupled(params: jax.Array, delay: jax.Array) -> jax.Array:
+        tau = jnp.exp(params[0])
+        flux_ratio = jnp.exp(params[1])
+        jitter = jnp.exp(params[2])
+        sigma_micro = jnp.exp(params[3])
+        tau_micro = jnp.exp(params[4])
+        band_amps = jnp.exp(params[5 : 5 + n_bands])
+        kernel = MicrolensedMultiBandDRWKernel(
+            tau=tau,
+            band_amps=band_amps,
+            flux_ratio=flux_ratio,
+            delay=delay,
+            sigma_micro=sigma_micro,
+            tau_micro=tau_micro,
+            coupled=True,
+        )
+        gp = GaussianProcess(kernel, X, diag=yerr2 + jitter**2)
+        return _gls_profiled_log_likelihood(gp, y, design)
+
+    @jax.jit
+    def log_like_null(params: jax.Array) -> jax.Array:
+        tau = jnp.exp(params[0])
+        flux_ratio = jnp.exp(params[1])
+        jitter = jnp.exp(params[2])
+        sigma_micro = jnp.exp(params[3])
+        tau_micro = jnp.exp(params[4])
+        band_amps = jnp.exp(params[5 : 5 + n_bands])
+        kernel = MicrolensedMultiBandDRWKernel(
+            tau=tau,
+            band_amps=band_amps,
+            flux_ratio=flux_ratio,
+            delay=jnp.asarray(0.0),
+            sigma_micro=sigma_micro,
+            tau_micro=tau_micro,
+            coupled=False,
+        )
+        gp = GaussianProcess(kernel, X, diag=yerr2 + jitter**2)
+        return _gls_profiled_log_likelihood(gp, y, design)
+
+    r0 = float(np.clip(initial_flux_ratio if (initial_flux_ratio and initial_flux_ratio > 0) else 0.75, 0.1, 3.0))
+    bounds = [
+        (np.log(tau_min_days), np.log(tau_max_days)),
+        (np.log(0.05), np.log(5.0)),
+        (np.log(1e-4), np.log(2.0)),
+        (np.log(1e-3), np.log(2.5)),
+        (np.log(tau_micro_min_days), np.log(tau_micro_max_days)),
+    ] + [(np.log(0.05), np.log(20.0))] * n_bands
+
+    val_and_grad_null = jax.jit(jax.value_and_grad(lambda p: -log_like_null(p)))
+
+    def obj_null(p: np.ndarray) -> tuple[float, np.ndarray]:
+        val, grad = val_and_grad_null(jnp.asarray(p))
+        return float(val), np.asarray(grad, dtype=np.float64)
+
+    null_starts = [
+        np.concatenate([[np.log(150.0), np.log(r0), np.log(0.02), np.log(0.02), np.log(max(tau_micro_min_days, 500.0))], np.zeros(n_bands)]),
+        np.concatenate([[np.log(120.0), np.log(r0), np.log(0.02), np.log(0.60), np.log(max(tau_micro_min_days, 500.0))], np.zeros(n_bands)]),
+    ]
+    best_null = None
+    for p_start in null_starts:
+        res_n = optimize.minimize(obj_null, p_start, method="L-BFGS-B", jac=True, bounds=bounds)
+        if best_null is None or res_n.fun < best_null.fun:
+            best_null = res_n
+    assert best_null is not None
+    ll_null = -float(best_null.fun)
+    p_null = best_null.x.copy()
+
+    # Coarse scan over two seeds: (1) H0 optimum and (2) active microlensing seed so caustic-modulated
+    # peaks are cleanly surfaced alongside unmicrolensed peaks.
+    p_micro_seed = p_null.copy()
+    p_micro_seed[0] = np.clip(np.log(120.0), bounds[0][0], bounds[0][1])
+    p_micro_seed[1] = np.clip(np.log(r0), bounds[1][0], bounds[1][1])
+    p_micro_seed[3] = np.clip(np.log(max(float(np.exp(p_null[3])), 0.65 * r0)), bounds[3][0], bounds[3][1])
+    p_micro_seed[4] = np.clip(np.log(max(tau_micro_min_days, 450.0)), bounds[4][0], bounds[4][1])
+
+    delay_grid = np.linspace(delay_min_days, delay_max_days, delay_grid_steps, dtype=np.float64)
+    scan_1 = jax.jit(jax.vmap(lambda d: log_like_coupled(jnp.asarray(p_null), d)))
+    scan_2 = jax.jit(jax.vmap(lambda d: log_like_coupled(jnp.asarray(p_micro_seed), d)))
+    prof_1 = np.asarray(scan_1(jnp.asarray(delay_grid)), dtype=np.float64)
+    prof_2 = np.asarray(scan_2(jnp.asarray(delay_grid)), dtype=np.float64)
+    prof_env = np.maximum(prof_1, prof_2)
+
+    # Prefer strict interior local maxima over boundary walls where survey overlap drops
+    is_local_max = np.zeros(len(prof_env), dtype=bool)
+    if len(prof_env) >= 3:
+        is_local_max[1:-1] = (prof_env[1:-1] >= prof_env[:-2]) & (prof_env[1:-1] >= prof_env[2:])
+    interior_idx = np.where(is_local_max)[0]
+    ordered_idx = (
+        interior_idx[np.argsort(prof_env[interior_idx])[::-1]]
+        if len(interior_idx) > 0
+        else np.argsort(prof_env)[::-1]
+    )
+
+    candidate_peaks: list[tuple[float, np.ndarray]] = []
+    for idx in ordered_idx:
+        d_cand = float(delay_grid[idx])
+        if all(abs(d_cand - prev_d) > 10.0 for prev_d, _ in candidate_peaks):
+            seed_vec = p_micro_seed if prof_2[idx] >= prof_1[idx] else p_null
+            candidate_peaks.append((d_cand, seed_vec))
+        if len(candidate_peaks) == 4:
+            break
+
+    val_and_grad_full = jax.jit(
+        jax.value_and_grad(lambda theta: -log_like_coupled(theta[:-1], theta[-1]))
+    )
+
+    def obj_full(theta: np.ndarray) -> tuple[float, np.ndarray]:
+        val, grad = val_and_grad_full(jnp.asarray(theta))
+        return float(val), np.asarray(grad, dtype=np.float64)
+
+    best_res = None
+    full_bounds = bounds + [(delay_min_days, delay_max_days)]
+    for d_start, seed_p in candidate_peaks:
+        for base_p in (seed_p, p_micro_seed):
+            res = optimize.minimize(
+                obj_full,
+                np.append(base_p, d_start),
+                method="L-BFGS-B",
+                jac=True,
+                bounds=full_bounds,
+            )
+            if best_res is None or res.fun < best_res.fun:
+                best_res = res
+
+    assert best_res is not None
+    best_params = best_res.x[:-1]
+    best_delay = float(best_res.x[-1])
+    ll_lensed = -float(best_res.fun)
+
+    scan_best = jax.jit(jax.vmap(lambda d: log_like_coupled(jnp.asarray(best_params), d)))
+    profile_ll_best = np.asarray(scan_best(jnp.asarray(delay_grid)), dtype=np.float64)
+    delay_err = _estimate_curvature_uncertainty(delay_grid, profile_ll_best, best_delay)
+
+    # Matched-marginal coupling test: H1_Mat52 vs H0_Mat52 differs by 1 parameter (delay)
+    delta_ll = ll_lensed - ll_null
+    delta_bic = 2.0 * delta_ll - np.log(len(df))
+
+    band_amps = {
+        band: float(np.exp(best_params[5 + i]) * band_scales[i])
+        for i, band in enumerate(bands)
+    }
+    tau_fit = float(np.exp(best_params[0]))
+    flux_ratio_fit = float(np.exp(best_params[1]))
+    sigma_micro_fit = float(np.exp(best_params[3]))
+    tau_micro_fit = float(np.exp(best_params[4]))
+
+    hit_delay = bool(abs(best_delay - delay_min_days) <= 1.0 or abs(best_delay - delay_max_days) <= 1.0)
+    hit_tau = bool(tau_fit <= tau_min_days * 1.02 or tau_fit >= tau_max_days * 0.98)
+    hit_ratio = bool(flux_ratio_fit <= 0.05 * 1.02 or flux_ratio_fit >= 5.0 * 0.98)
+    hit_sigma_micro = bool(sigma_micro_fit >= 2.5 * 0.98)
+    return TimeDelayFitResult(
+        mode="microlensed_joint_pair",
+        delay_days=best_delay,
+        delay_err_days=delay_err,
+        tau_days=tau_fit,
+        flux_ratio=flux_ratio_fit,
+        band_amplitudes=band_amps,
+        log_likelihood_lensed=ll_lensed,
+        log_likelihood_null=ll_null,
+        delta_log_likelihood=float(delta_ll),
+        delta_bic=float(delta_bic),
+        n_epochs=int(len(df)),
+        delay_grid=delay_grid,
+        profile_log_likelihood=profile_ll_best,
+        hit_delay_bound=hit_delay,
+        hit_tau_bound=hit_tau,
+        hit_flux_ratio_bound=hit_ratio,
+        is_interior_optimum=not (hit_delay or hit_tau or hit_ratio or hit_sigma_micro),
+        sigma_micro=sigma_micro_fit,
+        tau_micro_days=tau_micro_fit,
+    )
+
+
+def predict_microlensing_component(
+    lc_df: pd.DataFrame,
+    fit_res: TimeDelayFitResult,
+    *,
+    target_band: str = "G",
+    t_eval: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute exact GP posterior conditional expectation of the smooth Matérn-3/2 microlensing curve on B.
+
+    Returns `(t_grid, micro_mean_flux, micro_std_flux)` in the physical flux units of `target_band`
+    at Component B's unshifted observation times (or `t_eval` if provided).
+    """
+    df = lc_df.dropna(subset=["mjd", "flux", "flux_err", "band", "component"]).copy()
+    df = df[df["component"].isin(["A", "B"])].sort_values("mjd").reset_index(drop=True)
+    bands = sorted(df["band"].astype(str).unique().tolist())
+    if target_band not in bands:
+        target_band = bands[0]
+    b_target = bands.index(target_band)
+
+    t_raw = df["mjd"].to_numpy(dtype=np.float64)
+    t0 = float(np.median(t_raw))
+    t_centered = t_raw - t0
+    y_raw = df["flux"].to_numpy(dtype=np.float64)
+    y_err_raw = df["flux_err"].to_numpy(dtype=np.float64)
+    comp_np = (df["component"] == "B").to_numpy(dtype=np.int32)
+    band_np = df["band"].astype(str).map({b: i for i, b in enumerate(bands)}).to_numpy(dtype=np.int32)
+
+    band_scales = _compute_per_band_scales(y_raw, y_err_raw, comp_np, band_np, len(bands))
+    obs_scales = band_scales[band_np]
+    y_norm = y_raw / obs_scales
+    yerr2_norm = (y_err_raw / obs_scales) ** 2
+
+    design_np = _build_design_matrix(
+        t_centered / max(float(np.ptp(t_centered)) / 2.0, 1.0),
+        comp_np,
+        band_np,
+        len(bands),
+        include_second_component=True,
+        microlensing_poly_order=0,
+    )
+    band_amps_norm = np.array(
+        [fit_res.band_amplitudes.get(b, band_scales[i]) / band_scales[i] for i, b in enumerate(bands)],
+        dtype=np.float64,
+    )
+
+    kernel = MicrolensedMultiBandDRWKernel(
+        tau=jnp.asarray(fit_res.tau_days),
+        band_amps=jnp.asarray(band_amps_norm),
+        flux_ratio=jnp.asarray(fit_res.flux_ratio),
+        delay=jnp.asarray(fit_res.delay_days),
+        sigma_micro=jnp.asarray(max(fit_res.sigma_micro, 1e-5)),
+        tau_micro=jnp.asarray(fit_res.tau_micro_days if np.isfinite(fit_res.tau_micro_days) else 500.0),
+        coupled=True,
+    )
+    X = (jnp.asarray(t_centered), jnp.asarray(comp_np), jnp.asarray(band_np))
+    gp = GaussianProcess(kernel, X, diag=jnp.asarray(yerr2_norm + 0.02**2))
+    k_inv_phi = np.asarray(gp.solver.solve_triangular(jnp.asarray(design_np)))
+    k_inv_y = np.asarray(gp.solver.solve_triangular(jnp.asarray(y_norm[:, None]))[:, 0])
+    beta_hat = np.linalg.solve(k_inv_phi.T @ k_inv_phi + 1e-10 * np.eye(design_np.shape[1]), k_inv_phi.T @ k_inv_y)
+    resid_norm = y_norm - design_np @ beta_hat
+    alpha = np.asarray(
+        gp.solver.solve_triangular(
+            gp.solver.solve_triangular(jnp.asarray(resid_norm[:, None])), transpose=True
+        )[:, 0]
+    )
+
+    if t_eval is None:
+        mask_b = (comp_np == 1) & (band_np == b_target)
+        t_grid = t_raw[mask_b] if np.any(mask_b) else np.linspace(t_raw.min(), t_raw.max(), 80)
+    else:
+        t_grid = np.asarray(t_eval, dtype=np.float64)
+    tc_grid = t_grid - t0
+
+    dt_cross = np.abs(tc_grid[:, None] - t_centered[None, :])
+    r_mat = np.sqrt(5.0) * dt_cross / max(float(fit_res.tau_micro_days), 1.0)
+    a_eval = band_amps_norm[b_target]
+    a_obs = band_amps_norm[band_np]
+    is_b_obs = (comp_np == 1).astype(np.float64)
+    k_cross = (
+        (fit_res.sigma_micro**2)
+        * a_eval
+        * a_obs[None, :]
+        * is_b_obs[None, :]
+        * (1.0 + r_mat + (r_mat**2) / 3.0)
+        * np.exp(-r_mat)
+    )
+
+    mean_norm = k_cross @ alpha
+    v = np.asarray(gp.solver.solve_triangular(jnp.asarray(k_cross.T)))
+    prior_var = (fit_res.sigma_micro**2) * (a_eval**2)
+    post_var = np.maximum(prior_var - np.sum(v**2, axis=0), 0.0)
+    scale_target = band_scales[b_target]
+    return t_grid, mean_norm * scale_target, np.sqrt(post_var) * scale_target
 
 
 def fit_blended_echo_drw(

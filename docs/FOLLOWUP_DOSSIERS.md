@@ -42,6 +42,7 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 ### 5. Immediate Physics Check (Gaia DR4 Epochs + Legacy DR10)
 * **Legacy DR10 & WISE:** Confirmed `CLEAN_ACHROMATIC_WISE_AGN_PAIR` (`PSF + PSF`, strong mid-IR AGN excess $(W1 - W2)_{\mathrm{Vega}} = +1.21\text{ mag}$, nearly identical red magnitudes $i_A = 20.29, i_B = 20.25$ and $z_A = 20.19, z_B = 20.16$; peak red residual $4.0\sigma$).
 * **Gaia 2014–2020 Transits:** `25` and `20` binned epochs (`minvar = 0.045`, `dlogvar = 0.210`); modest 4.5% optical modulation during 2014–2020 leaves $\Delta t$ unconstrained in Gaia alone ($\Delta\mathrm{BIC} = -3.09$), making multi-band Rubin forced photometry decisive.
+* **Joint 12-Year Gaia + Rubin Fit (`fit-joint-12yr`):** Assembled a **12.1-year** (`2014–2026`, $N = 50$) multi-band light curve combining `45` Gaia `G` epochs with `5` initial Rubin `i, z` epochs on Component A; selects `M1_STATIC_DRW` ($\Delta\mathrm{BIC} = -3.51$, zero false delay prior to Component B forced-photometry coverage).
 
 ---
 
@@ -123,7 +124,7 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 * **Spectroscopy & AO:** Good-seeing ($\le 0.7''$) or AO-fed spectroscopy along $\mathrm{PA} = 241.2^\circ$ plus HST/Euclid/JWST imaging.
 
 ### 5. Immediate Physics Check (Gaia DR4 Epochs + Legacy DR10)
-* **Upgraded to Tier 1 — #3:** Legacy DR10 confirms `CLEAN_ACHROMATIC_WISE_AGN_PAIR` (`PSF + PSF`, $\Delta(g - i) = 0.25\text{ mag}$) with the **strongest WISE AGN dust excess in the entire 15-target sample** ($(W1 - W2)_{\mathrm{Vega}} = +1.42\text{ mag}$), and Gaia 2014–2020 transits show active, closely matched $\sim 10\%$ fractional variability across both components (`minvar = 0.098`, `dlogvar = 0.111`).
+* **Upgraded to Tier 1 — #3:** Legacy DR10 confirms `CLEAN_ACHROMATIC_WISE_AGN_PAIR` (`PSF + PSF`, $\Delta(g - i) = 0.25\text{ mag}$) with the **strongest WISE AGN dust excess in the entire 15-target sample** ($(W1 - W2)_{\mathrm{Vega}} = +1.42\text{ mag}$), and Gaia 2014–2020 transits show active, closely matched $\sim 10\%$ fractional variability across both components (`minvar = 0.098`, `dlogvar = 0.111`). Joint **12.1-year** Gaia `G` + Rubin `i` light curve ($N = 42$) assembled (`fit-joint-12yr`).
 
 ---
 
@@ -142,7 +143,7 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 * **Spectroscopy:** Optical long-slit along $\mathrm{PA} = 268.1^\circ$ targeting bright optical Ly$\alpha$ $\lambda 1216$ (at $5105\text{ \AA}$) and C IV $\lambda 1549$ (at $6503\text{ \AA}$).
 
 ### 5. Immediate Physics Check (Gaia DR4 Epochs + Legacy DR10)
-* **Upgraded to Tier 1 — #2:** Legacy DR10 classifies this $z_{\mathrm{qsoc}} = 3.198$ pair as `ACHROMATIC_HIGHZ_QSO_PAIR_WITH_RESIDUAL` (`PSF + PSF` with virtually identical colors $\Delta(g - r) = 0.057\text{ mag}$ and $\Delta(g - z) = 0.102\text{ mag}$, expected $z = 3.2$ $(W1 - W2)_{\mathrm{Vega}} = +0.41$, matched Gaia variability `dlogvar = 0.089`, and a **`+3.12σ` positive red inter-image deflector residual** between A and B).
+* **Upgraded to Tier 1 — #2:** Legacy DR10 classifies this $z_{\mathrm{qsoc}} = 3.198$ pair as `ACHROMATIC_HIGHZ_QSO_PAIR_WITH_RESIDUAL` (`PSF + PSF` with virtually identical colors $\Delta(g - r) = 0.057\text{ mag}$ and $\Delta(g - z) = 0.102\text{ mag}$, expected $z = 3.2$ $(W1 - W2)_{\mathrm{Vega}} = +0.41$, matched Gaia variability `dlogvar = 0.089`, and a **`+3.12σ` positive red inter-image deflector residual** between A and B). Joint **12.0-year** Gaia `G` + Rubin `i` baseline ($N = 54$) is assembled and ready for Year-1 Component B forced photometry ($\Delta\mathrm{BIC} = -3.17$).
 
 ---
 

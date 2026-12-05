@@ -22,6 +22,7 @@ from gravlens_rubin.config import load_config
 from gravlens_rubin.drw_model import (
     clean_and_bin_lightcurve,
     fit_blended_echo_drw,
+    fit_microlensed_multiband_drw,
     fit_resolved_multiband_drw,
     simulate_lensed_multiband_lightcurve,
 )
@@ -48,8 +49,10 @@ from gravlens_rubin.io_legacy import (
 )
 from gravlens_rubin.io_rubin import FinkLSSTClient, build_pitt_google_xmatch_sql
 from gravlens_rubin.physics_plots import (
+    build_joint_gaia_rubin_lightcurve,
     compute_shifted_overlap_and_corr,
     render_gaia_epoch_delay_panel,
+    render_joint_microlensing_panel,
 )
 from gravlens_rubin.stamps import (
     compute_stamp_metrics,
@@ -1406,6 +1409,234 @@ def analyze_legacy_dr10(
         )
     console.print(tbl)
     console.print(f"[green]Saved {len(out_df)} Legacy Survey DR10 summaries -> {out_path}[/green]")
+
+
+@app.command("fit-joint-12yr")
+def fit_joint_12yr(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    targets_csv: Annotated[
+        Path, typer.Option("--targets-csv", help="Priority target manifest CSV")
+    ] = Path("configs/priority_physics_targets.csv"),
+    components: Annotated[
+        Path, typer.Option("--components", help="Priority Gaia components Parquet")
+    ] = Path("data/raw/gaia_priority_components.parquet"),
+    observations: Annotated[
+        Path, typer.Option("--observations", help="Priority Gaia observations Parquet")
+    ] = Path("data/raw/gaia_priority_observations.parquet"),
+    delay_bound: Annotated[float, typer.Option("--delay-bound", help="Max |delay| scan (days)")] = 600.0,
+    lc_out: Annotated[
+        Path, typer.Option("--lc-out", help="Output Parquet for unified 12-yr light curves")
+    ] = Path("data/processed/joint_12yr_lightcurves.parquet"),
+    output: Annotated[
+        Path, typer.Option("--output", "-o", help="Output Parquet for 12-yr microlensed GP fits")
+    ] = Path("data/processed/joint_12yr_microlensed_fits.parquet"),
+    plots_dir: Annotated[
+        Path, typer.Option("--plots-dir", help="Output directory for 3-panel 12-yr diagnostic PNGs")
+    ] = Path("outputs/physics_check/joint_12yr"),
+) -> None:
+    """Fit Joint 12-Year (2014-2026) Gaia DR4 G + Rubin ugrizy light curves with Matérn-5/2 microlensing GP."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    t_df = pd.read_csv(cfg.resolve_path(targets_csv))
+    comp_df = pd.read_parquet(cfg.resolve_path(components))
+    gaia_obs_df = pd.read_parquet(cfg.resolve_path(observations))
+
+    raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
+    src_files = sorted(raw_dir.glob("rubin*_sources.parquet"))
+    fp_files = [
+        p
+        for p in sorted(raw_dir.glob("rubin*.parquet"))
+        if ("_fp.parquet" in p.name or "forced_phot" in p.name)
+    ]
+    rubin_src_df = (
+        pd.concat([pd.read_parquet(p) for p in src_files], ignore_index=True).drop_duplicates(
+            subset=["lens_source_id", "diaSourceId"]
+        )
+        if src_files
+        else pd.DataFrame()
+    )
+    rubin_fp_df = (
+        pd.concat([pd.read_parquet(p) for p in fp_files], ignore_index=True).drop_duplicates(
+            subset=["lens_source_id", "diaObjectId", "midpointMjdTai", "band"]
+        )
+        if fp_files
+        else pd.DataFrame()
+    )
+
+    p_dir = cfg.resolve_path(plots_dir)
+    p_dir.mkdir(parents=True, exist_ok=True)
+    n_steps = int(round(2.0 * delay_bound / 2.0)) + 1
+
+    all_lcs: list[pd.DataFrame] = []
+    fit_rows: list[dict[str, object]] = []
+
+    for row in t_df.itertuples(index=False):
+        lid = int(row.lens_source_id)
+        name = str(row.name)
+        role = str(row.cohort_role)
+        known_dt = float(row.known_delay_days) if pd.notna(getattr(row, "known_delay_days", np.nan)) else None
+        known_err = (
+            float(row.known_delay_err_days) if pd.notna(getattr(row, "known_delay_err_days", np.nan)) else None
+        )
+        known_conv = str(getattr(row, "known_delay_convention", "") or "")
+
+        joint_lc, meta = build_joint_gaia_rubin_lightcurve(
+            lens_source_id=lid,
+            gaia_obs_df=gaia_obs_df,
+            comp_df=comp_df,
+            rubin_sources_df=rubin_src_df,
+            rubin_fp_df=rubin_fp_df,
+            match_radius_arcsec=cfg.astrometry.component_match_radius_arcsec,
+        )
+        if not joint_lc.empty:
+            lc_tag = joint_lc.copy()
+            lc_tag.insert(0, "lens_source_id", lid)
+            all_lcs.append(lc_tag)
+
+        n_tot_a = int((joint_lc["component"] == "A").sum()) if not joint_lc.empty else 0
+        n_tot_b = int((joint_lc["component"] == "B").sum()) if not joint_lc.empty else 0
+        if n_tot_a < 6 or n_tot_b < 6:
+            continue
+
+        init_r = float(meta.get("mean_g_flux_b", 1.0)) / max(float(meta.get("mean_g_flux_a", 1.0)), 1e-3)
+        init_r = float(np.clip(init_r, 0.1, 3.0))
+
+        static_res = fit_resolved_multiband_drw(
+            joint_lc,
+            delay_min_days=-float(delay_bound),
+            delay_max_days=float(delay_bound),
+            delay_grid_steps=n_steps,
+            tau_min_days=15.0,
+            tau_max_days=2500.0,
+            microlensing_poly_order=1,
+            initial_flux_ratio=init_r,
+        )
+        micro_res = fit_microlensed_multiband_drw(
+            joint_lc,
+            delay_min_days=-float(delay_bound),
+            delay_max_days=float(delay_bound),
+            delay_grid_steps=n_steps,
+            tau_min_days=15.0,
+            tau_max_days=2500.0,
+            tau_micro_min_days=220.0,
+            tau_micro_max_days=3000.0,
+            microlensing_poly_order=0,
+            initial_flux_ratio=init_r,
+        )
+
+        # Exact Schwarz parameter count difference: M1 uses 1 linear slope per B-band (`n_b_bands`),
+        # whereas M2 uses 0 linear slopes + 2 shared Matérn-5/2 kernel hyperparameters (sigma_micro, tau_micro).
+        n_b_bands = int(joint_lc.loc[joint_lc["component"] == "B", "band"].nunique())
+        delta_k_m2_vs_m1 = max(2 - n_b_bands, 1)
+        micro_bic_vs_m1 = float(
+            2.0 * (micro_res.log_likelihood_lensed - static_res.log_likelihood_lensed)
+            - float(delta_k_m2_vs_m1) * np.log(len(joint_lc))
+        )
+        use_m2 = bool(micro_bic_vs_m1 > 0.0)
+        chosen_res = micro_res if use_m2 else static_res
+        best_model = "M2_MICROLENSED" if use_m2 else "M1_STATIC_DRW"
+        best_bic = float(chosen_res.delta_bic)
+
+        gaia_sub = joint_lc[joint_lc["band"] == "Gaia_G"]
+        overlap_d, corr_r = compute_shifted_overlap_and_corr(
+            gaia_sub if not gaia_sub.empty else joint_lc, chosen_res.delay_days
+        )
+        id12_sign = int(meta.get("ab_to_id12_sign", 1))
+        if overlap_d < 120.0:
+            quality = "SHORT_OVERLAP"
+        elif not chosen_res.is_interior_optimum:
+            quality = "BOUNDARY_HIT"
+        else:
+            quality = "CONVERGED"
+
+        render_joint_microlensing_panel(
+            joint_lc=joint_lc,
+            micro_res=micro_res,
+            static_res=static_res,
+            lens_source_id=lid,
+            name=name,
+            cohort_role=role,
+            ab_to_id12_sign=id12_sign,
+            known_delay_days=known_dt,
+            known_delay_err_days=known_err,
+            known_delay_convention=known_conv,
+            out_path=p_dir / f"{lid}_joint12yr.png",
+        )
+
+        fit_rows.append(
+            {
+                "lens_source_id": lid,
+                "name": name,
+                "cohort_role": role,
+                "n_gaia_a": int(meta["n_gaia_a"]),
+                "n_gaia_b": int(meta["n_gaia_b"]),
+                "n_rubin_a": int(meta["n_rubin_a"]),
+                "n_rubin_b": int(meta["n_rubin_b"]),
+                "rubin_bands": str(meta["rubin_bands"]),
+                "total_baseline_years": float(meta["total_baseline_years"]),
+                "best_model": best_model,
+                "micro_bic_vs_static": micro_bic_vs_m1,
+                "best_delay_ab_days": float(chosen_res.delay_days),
+                "best_delay_err_days": float(chosen_res.delay_err_days),
+                "best_delta_bic": best_bic,
+                "static_delay_ab_days": float(static_res.delay_days),
+                "static_delta_ll": float(static_res.delta_log_likelihood),
+                "static_delta_bic": float(static_res.delta_bic),
+                "delay_ab_days": float(micro_res.delay_days),
+                "delay_id12_days": float(chosen_res.delay_days * id12_sign),
+                "delay_err_days": float(micro_res.delay_err_days),
+                "known_delay_days": known_dt if known_dt is not None else float("nan"),
+                "tau_drw_days": float(chosen_res.tau_days),
+                "flux_ratio_ba": float(chosen_res.flux_ratio),
+                "sigma_micro": float(micro_res.sigma_micro),
+                "tau_micro_days": float(micro_res.tau_micro_days),
+                "delta_log_likelihood": float(micro_res.delta_log_likelihood),
+                "delta_bic": float(micro_res.delta_bic),
+                "bic_gain_vs_static": float(micro_res.delta_bic - static_res.delta_bic),
+                "pearson_r_gaia": float(corr_r),
+                "fit_quality": quality,
+            }
+        )
+
+    lc_path = cfg.resolve_path(lc_out)
+    lc_path.parent.mkdir(parents=True, exist_ok=True)
+    if all_lcs:
+        pd.concat(all_lcs, ignore_index=True).to_parquet(lc_path, index=False)
+
+    out_df = pd.DataFrame(fit_rows)
+    out_path = cfg.resolve_path(output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_df.to_parquet(out_path, index=False)
+
+    tbl = Table(title="Joint 12-Year Gaia DR4 + Rubin LSST Microlensed DRW GP Fits")
+    for col in (
+        "name",
+        "total_baseline_years",
+        "best_model",
+        "best_delay_ab_days",
+        "best_delay_err_days",
+        "sigma_micro",
+        "static_delta_bic",
+        "delta_bic",
+        "best_delta_bic",
+        "fit_quality",
+    ):
+        tbl.add_column(col)
+    for r in fit_rows:
+        tbl.add_row(
+            str(r["name"]),
+            f"{float(r['total_baseline_years']):.1f}",
+            str(r["best_model"]),
+            f"{float(r['best_delay_ab_days']):+.1f}",
+            f"{float(r['best_delay_err_days']):.1f}",
+            f"{float(r['sigma_micro']):.2f}",
+            f"{float(r['static_delta_bic']):+.1f}",
+            f"{float(r['delta_bic']):+.1f}",
+            f"{float(r['best_delta_bic']):+.1f}",
+            str(r["fit_quality"]),
+        )
+    console.print(tbl)
+    console.print(f"[green]Saved {len(out_df)} joint 12-year microlensed GP fits -> {out_path}[/green]")
 
 
 @app.command("export-bq-sql")
