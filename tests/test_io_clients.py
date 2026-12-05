@@ -9,12 +9,14 @@ from gravlens_rubin.config import GaiaConfig, load_config
 from gravlens_rubin.io_gaia import (
     RUBIN_DDF_FIELDS,
     SOUTHERN_EXTRAGALACTIC_SECTORS,
+    build_gdr3_astrometry_boxes_adql,
     build_gravlens_adql,
     build_gravlens_redshifts_adql,
     build_multiplet_summary,
     build_quad_gravlens_adql,
     build_single_quasar_control_adql,
     build_single_quasar_summary,
+    evaluate_zero_pm_gate,
 )
 from gravlens_rubin.io_rubin import build_pitt_google_xmatch_sql, normalize_fink_columns
 
@@ -217,3 +219,35 @@ def test_quad_gravlens_adql_and_four_image_summary() -> None:
     assert row["quad_morphology"] == "QUAD_4PLUS"
     assert pd.notna(row["g_mag_c"]) and pd.notna(row["g_mag_d"])
     assert float(row["pairwise_max_sep_arcsec"]) < 2.5
+
+
+def test_zero_pm_astrometry_gate_keeps_blended_quad_and_vetoes_star() -> None:
+    sql = build_gdr3_astrometry_boxes_adql([(62.0, -53.0), (15.0, -40.0)])
+    assert "FROM gaiadr3.gaia_source WHERE" in sql
+    assert "classprob_dsc_combmod_star" in sql
+
+    comp_df = pd.DataFrame(
+        [
+            # System 7001: genuine blended quad (zero parallax, high RUWE=2.4 apparent 6 mas/yr jitter, P_star=0)
+            {"lens_source_id": 7001, "source_id": 1, "name": "QuadOK", "n_components": 3, "component_id": 1, "n_obs": 40, "ra": 62.0000, "dec": -53.0000, "g_mag": 19.0, "g_flux": 400.0, "is_quasar": True},
+            {"lens_source_id": 7001, "source_id": 2, "name": "QuadOK", "n_components": 3, "component_id": 2, "n_obs": 35, "ra": 62.0003, "dec": -53.0002, "g_mag": 19.3, "g_flux": 300.0, "is_quasar": True},
+            {"lens_source_id": 7001, "source_id": 3, "name": "QuadOK", "n_components": 3, "component_id": 3, "n_obs": 20, "ra": 61.9998, "dec": -53.0003, "g_mag": 20.1, "g_flux": 150.0, "is_quasar": False},
+            # System 7002: QSO + foreground Galactic star projection (12 mas/yr crisp RUWE=1.01 star)
+            {"lens_source_id": 7002, "source_id": 4, "name": "QSOStar", "n_components": 3, "component_id": 1, "n_obs": 40, "ra": 15.0000, "dec": -40.0000, "g_mag": 19.1, "g_flux": 380.0, "is_quasar": True},
+            {"lens_source_id": 7002, "source_id": 5, "name": "QSOStar", "n_components": 3, "component_id": 2, "n_obs": 38, "ra": 15.0005, "dec": -40.0002, "g_mag": 19.4, "g_flux": 280.0, "is_quasar": False},
+            {"lens_source_id": 7002, "source_id": 6, "name": "QSOStar", "n_components": 3, "component_id": 3, "n_obs": 25, "ra": 14.9997, "dec": -40.0003, "g_mag": 20.2, "g_flux": 140.0, "is_quasar": False},
+        ]
+    )
+    mult_df = build_multiplet_summary(comp_df, min_observed_components=3, max_pairwise_sep_arcsec=4.0)
+    gdr3_df = pd.DataFrame(
+        [
+            {"source_id": 101, "ra": 62.0000, "dec": -53.0000, "parallax": 0.2, "parallax_error": 0.4, "pmra": 5.5, "pmra_error": 0.8, "pmdec": -2.5, "pmdec_error": 0.8, "ruwe": 2.4, "classprob_dsc_combmod_star": 1e-6},
+            {"source_id": 201, "ra": 15.0000, "dec": -40.0000, "parallax": -0.1, "parallax_error": 0.3, "pmra": 0.1, "pmra_error": 0.3, "pmdec": -0.1, "pmdec_error": 0.3, "ruwe": 1.02, "classprob_dsc_combmod_star": 1e-5},
+            {"source_id": 202, "ra": 15.0005, "dec": -40.0002, "parallax": 0.8, "parallax_error": 0.3, "pmra": 10.0, "pmra_error": 0.4, "pmdec": -7.0, "pmdec_error": 0.4, "ruwe": 1.01, "classprob_dsc_combmod_star": 0.9999},
+        ]
+    )
+    vetted = evaluate_zero_pm_gate(mult_df, comp_df, gdr3_df).set_index("lens_source_id")
+    assert bool(vetted.loc[7001, "passes_zero_pm_gate"]) is True
+    assert vetted.loc[7001, "astrometry_veto_reason"] == "OK_ZERO_PM"
+    assert bool(vetted.loc[7002, "passes_zero_pm_gate"]) is False
+    assert vetted.loc[7002, "astrometry_veto_reason"] == "STAR_PROPER_MOTION"

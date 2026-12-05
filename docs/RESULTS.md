@@ -408,3 +408,33 @@ Cross-matching Cohort 5B (`37` systems) against Fink LSST (`data/raw/rubin_sweep
 3. **Why Real Quadruple Lenses Live in `n_components = 3` + Joint `WISE + Zero-PM` Filtering:**
    - Only **`1 / 11` (`9.1%`)** raw `QUAD_4PLUS` (`n_components >= 4`) systems is a true gravitational lens (`Q2237+0305`), whereas **4 of the top 6** `n_components = 3` systems passing `HESIOD >= 0.60`, `(W1 - W2)_Vega >= 0.55`, and Gaia DR3 `max_parallax_snr < 3.0` are confirmed quadruple lenses (`DES J2100-4452`, `DES J0405-3308`, `GraL J2103-0850`, `WG 0214-2105`)! Incorporating a mandatory Gaia DR3 proper-motion/parallax + Legacy DR10 `PSF/WISE` gate eliminates **100% of stellar asterisms and spiral-bar over-decompositions** prior to spectroscopic follow-up.
 
+---
+
+## 9. Sweep #6 — Zero-PM All-South Quad & Sub-Arcsecond Lens Discovery Hunt
+
+Motivated by Section 8.2—and by the observation that **`24 / 49` (`49.0%`)** of published Southern `GravLens` benchmark lenses lack BP/RP `HESIOD` scores (`hesiod_score_max = NaN` at $G \gtrsim 20.0$ or sub-arcsecond separations)—we implemented an automated **Gaia DR3 Proper-Motion / Parallax / `RUWE` Astrometry Gate** (`build_gdr3_astrometry_boxes_adql` + `evaluate_zero_pm_gate` in `src/gravlens_rubin/io_gaia.py`, exposed via `gravlens-rubin fetch-quads --all-caps --include-unscored --filter-zero-pm`):
+- **All-South B-Tree Seed Sweep + Local Galactic-Cap Mask:** Queries ~`12,000` Southern ($\delta \le +5^\circ$) `n_components BETWEEN 3 AND 6` seeds across three B-tree-indexed prongs (`hesiod >= 0.30`, all `4..6` component systems, and unscored `3..6` component systems with `n_obs >= 25`), masks $|b| < 18^\circ$ and LMC/SMC locally, discards $> 4.0''$ wide pairs prior to TAP enrichment, and vets all compact survivors in parallel via 2D Q3C `CONTAINS(POINT, CIRCLE)` queries against `gaiadr3.gaia_source` (`parallax_snr < 3.5` and `RUWE`-aware proper-motion veto).
+- **Zero-PM Extragalactic Yield:** Recovered **57 zero-PM compact multiplets** (`12` `QUAD_4PLUS`, `45` triples; `data/raw/gaia_sweep6_multiplets.parquet`), all **57/57 (`100%`)** screened against DESI Legacy Survey DR10 Tractor + `unWISE` (`data/raw/legacy_dr10_sweep6_tractor.parquet`), isolating **18 distinct extragalactic discovery & benchmark leads** (`2,386` Gaia DR4 transit observations, `54` Legacy DR10 FITS cutouts, and `187` live Fink LSST alerts / `1,347` forced-photometry rows).
+
+### 9.1 Blind Recovery of `2M1134-2103` ($\Delta\mathrm{BIC} = +48.04$) & Ultra-Compact $0.54''$ Quad `HE 1113-0641`
+
+Neither system appeared in the 2-component `Galluccio+2026` ([`arXiv:2612.05683v1`](https://arxiv.org/abs/2612.05683v1)) high-confidence benchmark table (`configs/gravlens_dr4_benchmark63.csv`), yet both emerged at the top of Sweep #6 with high-significance blind Gaia DR4 time delays:
+
+| Target (`lens_source_id`) | Confirmed Quadruple Lens | Gaia `n_obs_comp` & $\theta_{\max}$ | HESIOD / $z$ | Legacy DR10 `(W1-W2)_Vega` & Residual | Blind Gaia DR4 $\Delta t_{AB}$ (d) | Pearson $r$ | Best Model & $\Delta\mathrm{BIC}$ |
+|---|---|---|---|---|---:|---:|---|
+| **`DR4Gaia113440.584-210323.16`** (`3541826024524572544`) | **`2M1134-2103`** ($z_s = 2.77$, Lucey+2018 / TDCOSMO II) | `4` (`QUAD_4PLUS`, `3.68''`) | `0.839` / `2.757` | **`+0.98`** (`4×PSF` diamond + **`+21.7σ`** central lens) | **`+20.2 ± 2.3`** | **`+0.987`** | **`M1_STATIC_DRW` `+48.04`** (`M2` `+47.08`, `CONVERGED`) |
+| **`DR4Gaia111623.559-065738.87`** (`3783971985706909184`) | **`HE 1113-0641`** ($z_s = 1.235$, Blackburne+2008) | `3` (`SYM_TRIPLE`, **`0.54''`**) | `0.586` / `0.528` | **`+1.39`** (`PSF+PSF`, **`+83.6σ`** cross residual) | **`-0.03 ± 0.67`** | `+0.660` | **`M1_STATIC_DRW` `+12.64`** (`M2` `+12.04`, sub-day fold) |
+
+- **Highest Time-Delay Significance in the Project (`2M1134-2103`, $\Delta\mathrm{BIC} = +48.04$):** Across `66` binned Gaia `G` epochs spanning `5.43 yr`, Components A and B track four consecutive multi-hundred-day inflection points with **$r = +0.9869$**, yielding $\Delta t_{AB} = +20.2 \pm 2.3\text{ d}$ (`CONVERGED`, zero microlensing required: $\sigma_\mu = 0.07$). This brings our cumulative blind strong-lens recoveries across Sweeps #1–#6 to **10 published Southern lenses** (`3` doubles + `7` quads).
+
+### 9.2 Three New Unconfirmed Strong-Lens Candidates Added to `docs/FOLLOWUP_DOSSIERS.md`
+
+Combining Gaia DR3 zero-parallax/zero-PM verification, Legacy DR10 Tractor + `unWISE` forced photometry, and live Fink LSST + Gemini cutout triage (`DR4Gaia232320.262+025730.57` cleanly vetted as a chromatic projection with `nuclear_agn_single = 0.83 / 0.92` on its isolated varying quasar `A`) uncovered **three unconfirmed Southern strong-lens candidates** (Dossiers #8–#10 in `docs/FOLLOWUP_DOSSIERS.md`):
+
+| Dossier | Candidate (`lens_source_id`) | Configuration & Span | Redshift | Gaia DR3 Astrometry | Legacy DR10 & `unWISE` Physical Proof |
+|---|---|---|---|---|---|
+| **Dossier #8 (Tier 1)** | **`DR4Gaia001525.985+002328.65`** (`2545591038614730880`) | Asymmetric `QSO B + SER Lens A + Counter-Image C` ($2.55''$, Stripe 82) | **$z_{\mathrm{spec}} = 1.7488$** (`SDSS J001525.98+002328.6`) | `P_qso = 0.998`, `plx = 0.6σ`, `pm = 0.8σ` | **Both** outer `PSF` `B` (`W2 = 52.6 nmgy`, `W1-W2 = +1.33`) **and** inner `0.50''` reddened `PSF` `C` (`W2 = 41.6 nmgy`, `W1-W2 = +1.57`, `z = 19.30`) carry luminous hot-dust AGN emission across red `SER` galaxy `A` (`W2 = -0.8 nmgy`) |
+| **Dossier #9 (Tier 1)** | **`DR4Gaia061751.426-323313.81`** (`2892680887835804416`) | Ultra-compact **`0.46''`** bright double ($G = 18.06 / 18.58$, `160` transits) | **$z_{\mathrm{qsoc}} = 2.941$** | `plx = -0.79 ± 0.36 mas` (zero), `RUWE = 4.31` | Deblended `PSF + PSF` (`flux_z = 81.9 / 56.1 nmgy`), **`(W1-W2)_Vega = +0.80`**, **`+17.7σ` red residual** |
+| **Dossier #10 (Tier 1)** | **`DR4Gaia050826.163+004051.05`** (`3227901534807384576`) | Asymmetric `QSO B + DEV Lens A + Counter-Image C` ($3.64''$) | **$z_{\mathrm{qsoc}} = 0.783$** | `P_qso = 0.668`, `plx = 0.3σ`, `pm = 0.6σ` | Blue `PSF` `B` ($g-r = +0.04$, `W1-W2 = +1.14`) + red `DEV` elliptical `A` ($g-r = +0.79$) + opposite-side `0.88''` NE `PSF` counter-image `C` |
+
+

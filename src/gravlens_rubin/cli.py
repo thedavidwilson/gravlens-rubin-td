@@ -356,11 +356,17 @@ def fetch_quads(
     rubin_footprint: Annotated[
         bool, typer.Option("--rubin-footprint/--all-caps", help="Target active Rubin Southern fields")
     ] = True,
+    include_unscored: Annotated[
+        bool, typer.Option("--include-unscored", help="Include G>20 / blended systems lacking BP/RP HESIOD scores")
+    ] = False,
+    filter_zero_pm: Annotated[
+        bool, typer.Option("--filter-zero-pm", help="Veto Galactic star asterisms via Gaia DR3 parallax and PM")
+    ] = False,
     out_components: Annotated[
-        Path, typer.Option("--out-components", help="Output Sweep #5 quad components Parquet")
+        Path, typer.Option("--out-components", help="Output quad components Parquet")
     ] = Path("data/raw/gaia_sweep5_quad_components.parquet"),
     out_multiplets: Annotated[
-        Path, typer.Option("--out-multiplets", help="Output Sweep #5 quad multiplets Parquet")
+        Path, typer.Option("--out-multiplets", help="Output quad multiplets Parquet")
     ] = Path("data/raw/gaia_sweep5_quad_multiplets.parquet"),
 ) -> None:
     """Query ESA Gaia DR4 TAP across Southern extragalactic caps for 3- to 6-image quad/triple lenses."""
@@ -379,6 +385,8 @@ def fetch_quads(
             min_third_comp_n_obs=min_c_nobs,
             min_g_mag_a=min_g_mag,
             rubin_footprint_only=rubin_footprint,
+            include_unscored=include_unscored,
+            filter_zero_pm=filter_zero_pm,
             components_out=comp_path,
             multiplets_out=mult_path,
         )

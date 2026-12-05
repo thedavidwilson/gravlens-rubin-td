@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -119,11 +120,16 @@ RUBIN_WIDE_WFD_SOUTH_FIELDS: tuple[SkyField, ...] = (
     SkyField("WFD-INDUS-GRUS", 326.000, -43.000, 8.0),
 )
 
-# Three contiguous Southern Extragalactic Caps (pure positive ra/dec index ranges, |b| >= ~22°, above LMC/SMC Dec -62°)
+# Eight compact Southern Extragalactic Caps (pure positive ra/dec index ranges, <=1800 deg^2 each, stepping around LMC/SMC)
 SOUTHERN_EXTRAGALACTIC_SECTORS: tuple[tuple[str, str], ...] = (
-    ("SGC-WEST", "c.ra BETWEEN 305.0 AND 360.0 AND c.dec BETWEEN -62.0 AND 5.0"),
-    ("SGC-EAST", "c.ra BETWEEN 0.0 AND 72.0 AND c.dec BETWEEN -62.0 AND 5.0"),
-    ("NGC-SOUTH", "c.ra BETWEEN 145.0 AND 220.0 AND c.dec BETWEEN -30.0 AND 5.0"),
+    ("SGC-WEST-NORTH", "c.ra BETWEEN 305.0 AND 360.0 AND c.dec BETWEEN -28.0 AND 5.0"),
+    ("SGC-WEST-SOUTH", "c.ra BETWEEN 305.0 AND 360.0 AND c.dec BETWEEN -62.0 AND -28.0"),
+    ("SGC-EAST-NORTH", "c.ra BETWEEN 0.0 AND 72.0 AND c.dec BETWEEN -28.0 AND 5.0"),
+    ("SGC-EAST-SOUTH", "c.ra BETWEEN 0.0 AND 72.0 AND c.dec BETWEEN -62.0 AND -28.0"),
+    ("SGC-POLAR-WEST", "c.ra BETWEEN 295.0 AND 360.0 AND c.dec BETWEEN -88.0 AND -62.0"),
+    ("SGC-POLAR-EAST", "c.ra BETWEEN 20.0 AND 68.0 AND c.dec BETWEEN -88.0 AND -62.0"),
+    ("NGC-SOUTH-WEST", "c.ra BETWEEN 145.0 AND 185.0 AND c.dec BETWEEN -32.0 AND 5.0"),
+    ("NGC-SOUTH-EAST", "c.ra BETWEEN 185.0 AND 225.0 AND c.dec BETWEEN -32.0 AND 5.0"),
 )
 
 
@@ -791,8 +797,175 @@ def build_single_quasar_summary(components_df: pd.DataFrame) -> pd.DataFrame:
     return out_df
 
 
-def _chunked(values: list[int], size: int = 300) -> list[list[int]]:
+def _chunked(values: list, size: int = 300) -> list[list]:
     return [values[i : i + size] for i in range(0, len(values), size)]
+
+
+def _galactic_lat_deg(ra_deg: np.ndarray, dec_deg: np.ndarray) -> np.ndarray:
+    """Compute exact IAU/ICRS Galactic latitude b (deg) without heavy Astropy SkyCoord overhead."""
+    ra_r = np.deg2rad(np.asarray(ra_deg, dtype=float))
+    dec_r = np.deg2rad(np.asarray(dec_deg, dtype=float))
+    # North Galactic Pole (J2000 ICRS): alpha_NGP = 192.85948°, delta_NGP = +27.12825°
+    a_ngp = np.deg2rad(192.85948)
+    d_ngp = np.deg2rad(27.12825)
+    sin_b = np.sin(d_ngp) * np.sin(dec_r) + np.cos(d_ngp) * np.cos(dec_r) * np.cos(ra_r - a_ngp)
+    return np.rad2deg(np.arcsin(np.clip(sin_b, -1.0, 1.0)))
+
+
+def _filter_extragalactic_south(df: pd.DataFrame, *, min_abs_b_deg: float = 18.0) -> pd.DataFrame:
+    """Keep extragalactic |b| >= min_abs_b_deg rows and mask LMC/SMC cores locally in <2 ms."""
+    if df.empty or not {"ra", "dec"} <= set(df.columns):
+        return df
+    ra = df["ra"].to_numpy(dtype=float)
+    dec = df["dec"].to_numpy(dtype=float)
+    b_deg = _galactic_lat_deg(ra, dec)
+    in_lmc = (ra >= 70.0) & (ra <= 92.0) & (dec >= -73.5) & (dec <= -64.0)
+    in_smc = (ra >= 7.0) & (ra <= 21.0) & (dec >= -75.5) & (dec <= -70.0)
+    mask = (np.abs(b_deg) >= min_abs_b_deg) & (~in_lmc) & (~in_smc)
+    return df.loc[mask].reset_index(drop=True)
+
+
+def build_gdr3_astrometry_boxes_adql(
+    centers: list[tuple[float, float]],
+    *,
+    half_box_arcsec: float = 5.5,
+) -> str:
+    """Build Q3C/pgSphere 2D spatial index ADQL query on gaiadr3.gaia_source for parallax/PM vetting."""
+    if not centers:
+        raise ValueError("centers must be non-empty.")
+    rad_deg = max(half_box_arcsec / 3600.0, 0.0005)
+    circles = [
+        f"1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra0:.6f}, {dec0:.6f}, {rad_deg:.6f}))"
+        for ra0, dec0 in centers
+    ]
+    where_sql = " OR ".join(circles)
+    return (
+        "SELECT source_id, ra, dec, phot_g_mean_mag, bp_rp, parallax, parallax_error, "
+        "pmra, pmra_error, pmdec, pmdec_error, ruwe, "
+        "classprob_dsc_combmod_quasar, classprob_dsc_combmod_star "
+        f"FROM gaiadr3.gaia_source WHERE {where_sql}"
+    )
+
+
+def evaluate_zero_pm_gate(
+    multiplets_df: pd.DataFrame,
+    components_df: pd.DataFrame,
+    gdr3_df: pd.DataFrame,
+    *,
+    match_radius_arcsec: float = 0.85,
+    max_parallax_snr: float = 3.5,
+) -> pd.DataFrame:
+    """Attach Gaia DR3 proper-motion / parallax / star-probability diagnostics and extragalactic gate."""
+    if multiplets_df.empty:
+        return multiplets_df.copy()
+
+    out = multiplets_df.copy()
+    has_gdr3 = not gdr3_df.empty and {"ra", "dec"} <= set(gdr3_df.columns)
+    g_ra = gdr3_df["ra"].to_numpy(dtype=float) if has_gdr3 else np.array([], dtype=float)
+    g_dec = gdr3_df["dec"].to_numpy(dtype=float) if has_gdr3 else np.array([], dtype=float)
+
+    n_matched_list: list[int] = []
+    max_plx_list: list[float] = []
+    max_pm_snr_list: list[float] = []
+    max_pm_mas_list: list[float] = []
+    max_pstar_list: list[float] = []
+    pass_list: list[bool] = []
+    reason_list: list[str] = []
+
+    for row in out.itertuples(index=False):
+        lid = int(row.lens_source_id)
+        sub_c = components_df[components_df["lens_source_id"] == lid]
+        if "component_flag" in sub_c.columns:
+            sub_c = sub_c[sub_c["component_flag"].fillna(0) == 0]
+        if sub_c.empty or not has_gdr3:
+            n_matched_list.append(0)
+            max_plx_list.append(0.0)
+            max_pm_snr_list.append(0.0)
+            max_pm_mas_list.append(0.0)
+            max_pstar_list.append(0.0)
+            pass_list.append(True)
+            reason_list.append("OK_NO_GDR3")
+            continue
+
+        c_ra = sub_c["ra"].to_numpy(dtype=float)
+        c_dec = sub_c["dec"].to_numpy(dtype=float)
+        cos_d = max(float(np.cos(np.deg2rad(float(np.mean(c_dec))))), 0.1)
+
+        matched_idx: set[int] = set()
+        for ra_i, dec_i in zip(c_ra, c_dec, strict=True):
+            sep = np.hypot((g_ra - ra_i) * cos_d * 3600.0, (g_dec - dec_i) * 3600.0)
+            for idx in np.where(sep <= match_radius_arcsec)[0]:
+                matched_idx.add(int(idx))
+
+        if not matched_idx:
+            n_matched_list.append(0)
+            max_plx_list.append(0.0)
+            max_pm_snr_list.append(0.0)
+            max_pm_mas_list.append(0.0)
+            max_pstar_list.append(0.0)
+            pass_list.append(True)
+            reason_list.append("OK_UNMATCHED_FAINT")
+            continue
+
+        gsub = gdr3_df.iloc[sorted(matched_idx)]
+        max_plx_snr = 0.0
+        max_pm_snr = 0.0
+        max_pm_mas = 0.0
+        max_pstar = 0.0
+        veto_reasons: list[str] = []
+
+        for gr in gsub.itertuples(index=False):
+            plx = float(getattr(gr, "parallax", np.nan))
+            plx_err = float(getattr(gr, "parallax_error", np.nan))
+            plx_snr = (plx / plx_err) if (np.isfinite(plx) and np.isfinite(plx_err) and plx_err > 0 and plx > 0) else 0.0
+
+            pmra = float(getattr(gr, "pmra", np.nan))
+            pmra_err = float(getattr(gr, "pmra_error", np.nan))
+            pmdec = float(getattr(gr, "pmdec", np.nan))
+            pmdec_err = float(getattr(gr, "pmdec_error", np.nan))
+            if np.isfinite(pmra) and np.isfinite(pmdec):
+                pm_mas = float(np.hypot(pmra, pmdec))
+            else:
+                pm_mas = 0.0
+            if np.isfinite(pmra) and np.isfinite(pmdec) and np.isfinite(pmra_err) and np.isfinite(pmdec_err) and pmra_err > 0 and pmdec_err > 0:
+                pm_snr = float(np.hypot(pmra / pmra_err, pmdec / pmdec_err))
+            else:
+                pm_snr = 0.0
+
+            ruwe_val = float(getattr(gr, "ruwe", np.nan))
+            ruwe = ruwe_val if np.isfinite(ruwe_val) else 1.0
+            pstar_val = float(getattr(gr, "classprob_dsc_combmod_star", np.nan))
+            pstar = pstar_val if np.isfinite(pstar_val) else 0.0
+
+            max_plx_snr = max(max_plx_snr, plx_snr)
+            max_pm_snr = max(max_pm_snr, pm_snr)
+            max_pm_mas = max(max_pm_mas, pm_mas)
+            max_pstar = max(max_pstar, pstar)
+
+            if plx_snr >= max_parallax_snr:
+                veto_reasons.append("STAR_PARALLAX")
+            elif pm_mas >= 15.0 and pm_snr >= 8.0:
+                veto_reasons.append("HIGH_PM_STAR")
+            elif pm_mas >= 5.0 and pm_snr >= 5.0 and (ruwe < 1.5 or pstar >= 0.90):
+                veto_reasons.append("STAR_PROPER_MOTION")
+
+        n_matched_list.append(len(matched_idx))
+        max_plx_list.append(round(max_plx_snr, 3))
+        max_pm_snr_list.append(round(max_pm_snr, 3))
+        max_pm_mas_list.append(round(max_pm_mas, 3))
+        max_pstar_list.append(round(max_pstar, 4))
+        is_ok = len(veto_reasons) == 0
+        pass_list.append(is_ok)
+        reason_list.append("OK_ZERO_PM" if is_ok else veto_reasons[0])
+
+    out["n_gdr3_matched"] = n_matched_list
+    out["max_plx_snr"] = max_plx_list
+    out["max_pm_snr"] = max_pm_snr_list
+    out["max_pm_masyr"] = max_pm_mas_list
+    out["max_p_star"] = max_pstar_list
+    out["passes_zero_pm_gate"] = pass_list
+    out["astrometry_veto_reason"] = reason_list
+    return out
 
 
 class GaiaGravLensClient:
@@ -864,7 +1037,7 @@ class GaiaGravLensClient:
         if expand_siblings:
             frames = [
                 self.run_adql(build_gravlens_by_lens_ids_adql(chunk))
-                for chunk in _chunked(lens_ids, 150)
+                for chunk in _chunked(lens_ids, 450)
             ]
             components_df = pd.concat(frames, ignore_index=True).drop_duplicates(
                 subset=["lens_source_id", "source_id"]
@@ -878,7 +1051,7 @@ class GaiaGravLensClient:
                 components_df["matched_source_id"].dropna().astype("int64").unique().tolist()
             )
             z_frames: list[pd.DataFrame] = []
-            for chunk in _chunked(matched_ids, 150):
+            for chunk in _chunked(matched_ids, 450):
                 try:
                     z_frames.append(self.run_adql(build_gravlens_redshifts_adql(chunk)))
                 except Exception:
@@ -1068,6 +1241,37 @@ class GaiaGravLensClient:
             out_df.to_parquet(out_path, index=False)
         return out_df
 
+    def fetch_gdr3_astrometry_for_multiplets(
+        self,
+        multiplets_df: pd.DataFrame,
+        *,
+        chunk_size: int = 12,
+        half_box_arcsec: float = 5.5,
+    ) -> pd.DataFrame:
+        """Batch-fetch Gaia DR3 proper motion, parallax, RUWE, and star probabilities around multiplets."""
+        if multiplets_df.empty:
+            return pd.DataFrame()
+        centers = [
+            (float(r.ra_center), float(r.dec_center))
+            for r in multiplets_df.itertuples(index=False)
+        ]
+        chunks = _chunked(centers, chunk_size)
+
+        def _query_chunk(ch: list[tuple[float, float]]) -> pd.DataFrame:
+            with GaiaGravLensClient(self.cfg) as sub_client:
+                return sub_client.run_adql(
+                    build_gdr3_astrometry_boxes_adql(ch, half_box_arcsec=half_box_arcsec)
+                )
+
+        frames: list[pd.DataFrame] = []
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for df_c in pool.map(_query_chunk, chunks):
+                if not df_c.empty:
+                    frames.append(df_c)
+        if not frames:
+            return pd.DataFrame()
+        return pd.concat(frames, ignore_index=True).drop_duplicates(subset=["source_id"]).reset_index(drop=True)
+
     def fetch_quad_candidates(
         self,
         *,
@@ -1079,6 +1283,8 @@ class GaiaGravLensClient:
         min_third_comp_n_obs: int = 4,
         min_g_mag_a: float = 16.5,
         rubin_footprint_only: bool = True,
+        include_unscored: bool = False,
+        filter_zero_pm: bool = False,
         components_out: Path | None = None,
         multiplets_out: Path | None = None,
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -1086,7 +1292,6 @@ class GaiaGravLensClient:
         seed_frames: list[pd.DataFrame] = []
         if rubin_footprint_only:
             all_fields = [*RUBIN_EXPANDED_SOUTH_FIELDS, *RUBIN_WIDE_WFD_SOUTH_FIELDS]
-            # Query in two small field groups so each TAP call stays fast and non-truncated
             for field_group in (all_fields[:7], all_fields[7:]):
                 box_sql = _fields_where_clause(field_group)[1:-1]
                 q_box = build_quad_gravlens_adql(
@@ -1104,44 +1309,85 @@ class GaiaGravLensClient:
                 if not dfb.empty:
                     seed_frames.append(dfb)
         else:
-            for _, sector_sql in SOUTHERN_EXTRAGALACTIC_SECTORS:
-                q_scored = build_quad_gravlens_adql(
-                    sector_where=sector_sql,
-                    limit=limit_per_sector,
+            # Fast all-South B-tree-indexed TAP sweeps (5s each), then exact local |b|>=18° + LMC/SMC mask!
+            south_sql = "c.dec <= 5.0"
+            cap_limit = max(limit_per_sector * 10, 3500)
+            q_scored = build_quad_gravlens_adql(
+                sector_where=south_sql,
+                limit=cap_limit,
+                min_components=min_components,
+                max_components=max_components,
+                g_mag_min=min_g_mag_a,
+                g_mag_max=self.cfg.g_mag_max,
+                min_n_obs=max(12, self.cfg.min_n_obs),
+                hesiod_mode="scored",
+                min_hesiod_score=min_hesiod_score if min_hesiod_score is not None else 0.30,
+            )
+            df1 = _filter_extragalactic_south(self.run_adql(q_scored))
+            if not df1.empty:
+                seed_frames.append(df1)
+
+            q_four = build_quad_gravlens_adql(
+                sector_where=south_sql,
+                limit=cap_limit,
+                min_components=max(4, min_components),
+                max_components=max_components,
+                g_mag_min=min_g_mag_a,
+                g_mag_max=21.2,
+                min_n_obs=15,
+                hesiod_mode="any",
+            )
+            df2 = _filter_extragalactic_south(self.run_adql(q_four))
+            if not df2.empty:
+                seed_frames.append(df2)
+
+            if include_unscored:
+                q_unscored = build_quad_gravlens_adql(
+                    sector_where=south_sql,
+                    limit=cap_limit,
                     min_components=min_components,
                     max_components=max_components,
                     g_mag_min=min_g_mag_a,
                     g_mag_max=self.cfg.g_mag_max,
-                    min_n_obs=max(15, self.cfg.min_n_obs),
-                    hesiod_mode="scored",
-                    min_hesiod_score=min_hesiod_score if min_hesiod_score is not None else 0.45,
-                )
-                df1 = self.run_adql(q_scored)
-                if not df1.empty:
-                    seed_frames.append(df1)
-
-                q_four = build_quad_gravlens_adql(
-                    sector_where=sector_sql,
-                    limit=max(limit_per_sector // 2, 120),
-                    min_components=max(4, min_components),
-                    max_components=max_components,
-                    g_mag_min=min_g_mag_a,
-                    g_mag_max=21.0,
-                    min_n_obs=20,
+                    min_n_obs=25,
                     hesiod_mode="any",
                 )
-                df2 = self.run_adql(q_four)
-                if not df2.empty:
-                    seed_frames.append(df2)
+                dfa = _filter_extragalactic_south(self.run_adql(q_unscored))
+                if not dfa.empty:
+                    seed_frames.append(dfa)
 
         seed_df = (
             pd.concat(seed_frames, ignore_index=True).drop_duplicates(subset=["lens_source_id", "source_id"])
             if seed_frames
             else pd.DataFrame()
         )
-        components_df = self._enrich_components(
+        # Stage 1: expand sibling components only, then discard >max_pairwise_sep_arcsec wide junk before TAP joins!
+        raw_components_df = self._enrich_components(
             seed_df,
             expand_siblings=True,
+            fetch_redshifts=False,
+            fetch_combinations=False,
+        )
+        prelim_multiplets = build_multiplet_summary(
+            raw_components_df,
+            min_separation_arcsec=0.20,
+            max_separation_arcsec=max_pairwise_sep_arcsec,
+            filter_transit_splits=True,
+            min_observed_components=min_components,
+            max_pairwise_sep_arcsec=max_pairwise_sep_arcsec,
+            min_third_comp_n_obs=min_third_comp_n_obs,
+            min_g_mag_a=min_g_mag_a,
+        )
+        compact_ids = set(prelim_multiplets["lens_source_id"]) if not prelim_multiplets.empty else set()
+        compact_comp_seed = (
+            raw_components_df[raw_components_df["lens_source_id"].isin(compact_ids)].copy()
+            if compact_ids
+            else pd.DataFrame()
+        )
+        # Stage 2: enrich redshifts + spectral combinations ONLY on the compact survivors
+        components_df = self._enrich_components(
+            compact_comp_seed,
+            expand_siblings=False,
             fetch_redshifts=True,
             fetch_combinations=True,
         )
@@ -1155,6 +1401,11 @@ class GaiaGravLensClient:
             min_third_comp_n_obs=min_third_comp_n_obs,
             min_g_mag_a=min_g_mag_a,
         )
+        if not multiplets_df.empty and filter_zero_pm:
+            gdr3_df = self.fetch_gdr3_astrometry_for_multiplets(multiplets_df)
+            multiplets_df = evaluate_zero_pm_gate(multiplets_df, components_df, gdr3_df)
+            multiplets_df = multiplets_df[multiplets_df["passes_zero_pm_gate"]].reset_index(drop=True)
+
         if not multiplets_df.empty:
             # Prioritize 4+ clean images first, then color-consistent / HESIOD / Wasserstein
             multiplets_df = multiplets_df.sort_values(

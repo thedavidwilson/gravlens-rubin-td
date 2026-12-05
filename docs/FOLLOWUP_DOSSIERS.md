@@ -11,6 +11,9 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 | **Tier 1 — #3** | `DR4Gaia211330.323-225259.06` (`6804647632016468352`) | $0.86''$ | $241.2^\circ$ | **`+1.42`** | `PSF + PSF`, $\Delta(g-i) = 0.25$, Gaia `minvar = 0.098`, `dlogvar = 0.11` | **Upgraded Tier-1 Sub-Arcsec WISE AGN Pair** |
 | **Tier 1 — #4** | `DR4Gaia205654.758-142725.22` (`6886790569474006144`) | $1.64''$ | $173.3^\circ$ | **`+1.10`** | `PSF + PSF`, $r = 18.10 / 18.30$, $\Delta(g-r) = 0.22$, `4.7σ` peak arc residual | **Validated Bright ($G=18.3$) WISE AGN Pair** |
 | **Tier 1 — #5** | `DR4Gaia203520.746-123039.72` (`6900033534198022912`) | $2.14''$ | $310.5^\circ$ | **`+1.10`** | `PSF + PSF`, blue $g-i = 0.27 / 0.85$, opposite-sign Rubin dual flicker | **Validated Tier-1 WISE AGN Pair** |
+| **Tier 1 — #6 (Sweep #6)** | **`DR4Gaia001525.985+002328.65`** (`2545591038614730880`) | $2.55''$ ($B\text{–}C$) | $122.9^\circ$ | **`+1.33` / `+1.57`** | `SDSS J001525.98+002328.6` ($z_{\mathrm{spec}}=1.7488$) `PSF` + orange `SER` lens + embedded `PSF` counter-image `C` (`W2 = 41.6 nmgy`) | **New Asymmetric Lens + Deflector Lead (Stripe 82)** |
+| **Tier 1 — #7 (Sweep #6)** | **`DR4Gaia061751.426-323313.81`** (`2892680887835804416`) | **`0.46''`** ($A\text{–}B$) | $89.1^\circ$ | **`+0.80`** | Ultra-compact $0.46''$ bright ($G=18.06/18.58$) $z_{\mathrm{qsoc}}=2.941$ `PSF + PSF` pair, `+17.7σ` red residual, zero parallax | **New Sub-Arcsec High-$z$ Quasar Pair** |
+| **Tier 1 — #8 (Sweep #6)** | **`DR4Gaia050826.163+004051.05`** (`3227901534807384576`) | $3.64''$ ($B\text{–}C$) | $41.5^\circ$ | **`+0.96`** | Blue `PSF` quasar ($g-r=0.04, z_{\mathrm{qsoc}}=0.783$) + `DEV` elliptical galaxy + embedded `0.8''` NE `PSF` counter-image `C` | **New Asymmetric Lens + `DEV` Deflector Lead** |
 | **Tier 2 — Caution** | `DR4Gaia210419.549-211950.66` (`6808273001025663488`) | $1.41''$ | $143.7^\circ$ | **`+1.15`** | `PSF + PSF`, strongly chromatic ($\Delta(g-z) = 1.96$), `dlogvar = 0.73` | **Reddened/Deflector-Blended vs. M-Dwarf Companion** |
 | **Demoted** | `DR4Gaia004422.166-444835.14` (`4979532551238571136`) | $2.07''$ | $144.2^\circ$ | `+0.57` | **`REX + SER`** ($r_B = 18.55$, $r_{\mathrm{eff}} = 0.73''$ Sérsic galaxy) | **Demoted — QSO + Early-Type Galaxy Projection** |
 
@@ -163,3 +166,50 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 
 ### 5. Immediate Physics Check — **DEMOTED (`QSO_GALAXY_PAIR_PROJECTION`)**
 * **Contaminant / Projection Identified Prior to Spectroscopy:** Legacy DR10 Tractor resolves Component A (`REX`, $g = 20.72, r = 20.38, g - r = 0.34$) as a compact blue AGN projected $2.07''$ NW of the center of a bright extended early-type Sérsic galaxy (`B`, `SER`, $r_{\mathrm{eff}} = 0.73''$, $r = 18.55, z = 17.94, g - r = 0.93$). Gaia's narrow PSF window isolated the galaxy's core at $G_B = 21.06$. Demoted from two-image quasar spectroscopy unless deep Euclid / Rubin DDF stacks reveal a faint third counter-image SE of galaxy B.
+
+---
+
+## 8. DR4Gaia001525.985+002328.65 (`2545591038614730880`) — Sweep #6 Asymmetric Lens Lead (`SDSS J001525.98+002328.6`, $z_{\mathrm{spec}} = 1.7488$)
+
+### 1. Multiplet Geometry & Gaia DR3 Zero-PM Verification
+* **Three-Component Asymmetric Configuration (SDSS Stripe 82):**
+  * **Component B (`component_id = 2`, NW outer quasar):** Spectroscopically confirmed SDSS DR5 quasar **`SDSS J001525.98+002328.6`** at **$z_{\mathrm{spec}} = 1.7488$** ($G = 19.52$, `51` Gaia DR4 transits, `HESIOD = 0.683`, Gaia DR3 `P_quasar = 0.9979`, `parallax = +0.26 ± 0.41 mas`, `pm = (+0.50 ± 0.67, -0.26 ± 0.31) mas/yr`).
+  * **Component A (`component_id = 1`, central lens galaxy):** Massive orange early-type Sérsic galaxy $2.77''$ SE of B ($G = 19.06$, `54` transits, 2-parameter extended Gaia DR3 solution).
+  * **Component C (`component_id = 3`, embedded SE counter-image):** Compact point source located **$0.50''$ SW of galaxy core A** ($2.55''$ SE of B along $\mathrm{PA}_{BC} = 122.9^\circ$; $G = 19.66$, `36` Gaia DR4 transits).
+
+### 2. Legacy Survey DR10 Tractor & Resolved `unWISE` Hot-Dust Proof
+* **Dual `W2`-Dominated AGN Emission Across the Deflector Galaxy:** Legacy DR10 simultaneous forced `unWISE` photometry cleanly separates three physical spectral energy distributions:
+  1. **Outer Quasar `B` (`PSF`):** Blue optical continuum ($g = 19.73, r = 19.58, g - r = +0.15$) + hot AGN dust `flux_w1 = 27.78 nmgy`, **`flux_w2 = 52.57 nmgy`** ($(W1 - W2)_{\mathrm{Vega}} = +1.33\text{ mag}$).
+  2. **Deflector Galaxy `A` (`SER`):** Luminous red early-type galaxy ($r = 18.66, z = 17.47, g - z = +2.54$) with pure $1.6\,\mu\text{m}$ stellar `flux_w1 = 48.30 nmgy` and **zero `W2` excess (`flux_w2 = -0.78 nmgy`)**.
+  3. **Embedded Counter-Image `C` (`PSF`):** Dust-reddened through the inner halo of galaxy A ($g = 22.24, i = 19.67, z = 19.30$, matching B's $z$-band brightness `19.11` vs. `17.90 nmgy`!) AND carrying **`flux_w1 = 17.61 nmgy`, `flux_w2 = 41.58 nmgy` ($(W1 - W2)_{\mathrm{Vega}} = +1.57\text{ mag}$)**—ruling out a passive galaxy knot or foreground star and confirming a second mid-IR-bright AGN component (`lensing counter-image` vs. `dual kpc-scale AGN`).
+
+### 3. Recommended Follow-Up Plan
+* **Long-Slit Spectroscopy:** Align a 4m–8m optical/NIR long slit along $\mathrm{PA} = 122.9^\circ$ capturing `B`, galaxy `A`, and `C` simultaneously to measure the deflector redshift ($z_d \approx 0.35\text{–}0.50$ via Ca H&K / $4000\,\text{\AA}$ break) and test `C` for redshifted $z = 1.7488$ C III] $\lambda 1909$ / Mg II $\lambda 2799$ emission.
+* **Rubin Year-1 Difference Imaging:** Located right on the celestial equator (`Dec = +0.39°`, Stripe 82), Rubin `i/z/y` difference imaging will cleanly subtract the static `SER` galaxy `A` and measure the unblended macro time delay ($\Delta t_{BC} \approx 60\text{–}140\text{ days}$).
+
+---
+
+## 9. DR4Gaia061751.426-323313.81 (`2892680887835804416`) — Sweep #6 Ultra-Compact $0.46''$ High-$z$ ($z = 2.94$) Quasar Pair
+
+### 1. Multiplet Geometry & Astrometry
+* **Sub-Arcsecond Bright High-$z$ Double (`A + B`):** Gaia DR4 resolves two bright point sources separated by **`0.460''` along $\mathrm{PA}_{AB} = 89.1^\circ$**—Component A ($G = 18.06$, `90` transits) and Component B ($G = 18.58$, `70` transits, flux ratio $f_B/f_A = 0.62$)—at **`redshift_qsoc = 2.9413`** (an unrelated `3.09''` NW star `C` at $G = 20.87$ triggered the 3-component catalog entry).
+* **Zero Parallax & Sub-Arcsecond `RUWE` Signature:** Gaia DR3 confirms zero parallax on the `0.46''` pair (`parallax = -0.79 ± 0.36 mas`) with extreme single-source astrometric excess noise (`RUWE = 4.31`) driven by the resolved `0.46''` double.
+
+### 2. Legacy Survey DR10 & WISE Verification
+* **Morphology & Mid-IR Excess:** Tractor independently deblends the `0.46''` core into **`PSF + PSF`** (`flux_g = 40.54 / 18.70 nmgy`, `flux_z = 81.90 / 56.11 nmgy`) with luminous hot-dust WISE emission **`(W1 - W2)_Vega = +0.80 mag`** (`flux_w1 = 48.57, flux_w2 = 56.47 nmgy`) and a **`+17.7σ` positive red (`i+z`) residual** at the pair midpoint.
+
+### 3. Recommended Follow-Up Plan
+* **AO / Good-Seeing Spectroscopy:** At $G = 18.06 / 18.58$ ($\delta = -32.55^\circ$), a short 10-minute Magellan / VLT / Gemini-South exposure in $\le 0.6''$ seeing along $\mathrm{PA} = 89.1^\circ$ will spatially resolve Ly$\alpha$ $\lambda 1216$ ($4790\,\text{\AA}$) and C IV $\lambda 1549$ ($6105\,\text{\AA}$) across the $0.46''$ pair ($\Delta t \sim 3\text{–}12\text{ days}$).
+
+---
+
+## 10. DR4Gaia050826.163+004051.05 (`3227901534807384576`) — Sweep #6 Asymmetric Quasar + `DEV` Deflector + Counter-Image Lead
+
+### 1. Multiplet Geometry & Astrometry
+* **Three-Component Asymmetric Configuration:** Blue outer quasar `B` ($G = 20.37$, `58` Gaia transits, `HESIOD = 0.486`, **$z_{\mathrm{qsoc}} = 0.7828$**, Gaia DR3 `parallax = +0.20 ± 0.63 mas`, `pm = (+0.33, +0.15) mas/yr`, `RUWE = 1.01`) + early-type de Vaucouleurs elliptical galaxy `A` (`DEV`, $2.93''$ NE, $G = 20.02$) + faint embedded point-source counter-image `C` (`PSF`, $G = 21.12$, $0.88''$ NE of galaxy core `A`, total span $\theta_{BC} = 3.64''$ along $\mathrm{PA} = 41.5^\circ$).
+
+### 2. Legacy Survey DR10 & WISE Verification
+* **Photometry:** Outer quasar `B` is crisp blue `PSF` ($g - r = +0.04$, $(W1 - W2)_{\mathrm{Vega}} = +1.14\text{ mag}$), `A` is a classic red `DEV` elliptical ($g - r = +0.79, r = 19.53$), and Tractor independently recovers counter-image `C` as a third `PSF` source (`flux_i = 4.00, flux_z = 4.41 nmgy`) on the opposite side of galaxy `A` (combined system $(W1 - W2)_{\mathrm{Vega}} = +0.96\text{ mag}$).
+
+### 3. Recommended Follow-Up Plan
+* **Long-Slit Spectroscopy:** Align slit along $\mathrm{PA} = 41.5^\circ$ across `B -> A -> C` to measure the `DEV` elliptical redshift and test `C` for Mg II $\lambda 2799$ ($4990\,\text{\AA}$) / [O II] / H$\beta$ emission matching `B`.
