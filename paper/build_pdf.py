@@ -110,6 +110,12 @@ HTML_DOC = """<!DOCTYPE html>
     column-span: all;
     margin: 10pt 0 12pt 0;
   }
+  figure.fullwidth img {
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    border: 0.5pt solid #e2e8f0;
+  }
   figure img {
     max-width: 100%;
     height: auto;
@@ -202,7 +208,7 @@ HTML_DOC = """<!DOCTYPE html>
 
 <p>We implement both models in JAX (<code>tinygp</code>, x64 precision), scan &Delta;<i>t</i><sub>AB</sub> &isin; [&minus;600, +600] d on a vectorized grid, and polish the top peaks jointly over all hyperparameters with L-BFGS-B. Evidence for gravitational lensing is quantified by &Delta;BIC = 2&Delta;ln <i>L</i> &minus; &Delta;<i>k</i> ln <i>N</i> against an uncoupled null model (<i>H</i><sub>0</sub>) in which <i>A</i> and <i>B</i> vary as independent DRWs. Delay uncertainties take the envelope of local profile-likelihood curvature and Wilks &Delta;ln <i>L</i> = &minus;0.5 and &minus;2.0 widths so coarse scan ripples do not underestimate &sigma;<sub>&Delta;t</sub>.</p>
 
-<figure>
+<figure class="fullwidth">
   <img src="figures/fig3_j0504_delay.png" alt="J0504-2446 time delay" />
   <figcaption><strong>Figure 1.</strong> First cosmological time-delay measurement for J0504&minus;2446 (2959785663027256832; <i>z</i><sub>s</sub> = 0.771). Across 113 <i>Gaia</i> DR4 epochs spanning four flare cycles, shifting image <i>B</i> by +40.8 d (&Delta;<i>t</i><sub>AB</sub> = &minus;40.8 &plusmn; 2.0 d, <i>r</i> = +0.934, &Delta;BIC = +53.9) aligns every inflection point. The resolved Legacy DR10 <code>DEV</code> lens galaxy sits closer to <i>A</i> (<i>r</i><sub>A</sub> = 1.01'') than to <i>B</i> (<i>r</i><sub>B</sub> = 1.22''), independently confirming that <i>B</i> is the outer Fermat minimum and must arrive first.</figcaption>
 </figure>
@@ -239,12 +245,12 @@ HTML_DOC = """<!DOCTYPE html>
 <h3>3.3 New Time-Delay Strong Lens: DR4Gaia055735.500&minus;295936.06</h3>
 <p>Among 13 unconfirmed Southern candidates cataloged in our follow-up dossiers, DR4Gaia055735.500&minus;295936.06 (2903331715240526592; Dossier #11) exhibits every photometric, morphological, and temporal signature of a strongly lensed quasar prior to confirmation spectroscopy (Figures 2 and 3). <i>Gaia</i> DR4 resolves two zero-PM point sources separated by 0.795'' along PA = 174.4&deg; (<i>G</i><sub>A</sub> = 19.46, <i>G</i><sub>B</sub> = 20.66, <i>z</i><sub>qsoc</sub> = 1.661). Legacy DR10 deblends both images as achromatic <code>PSF+PSF</code> sources (&Delta;(<i>g</i>&minus;<i>r</i>) = 0.155 mag, (<i>W1</i>&minus;<i>W2</i>)<sub>Vega</sub> = +1.05 mag) and exposes a +13.4&sigma; red (<i>i</i>+<i>z</i>) lensing-galaxy residual centered at (89.397889&deg;, &minus;29.993235&deg;), slightly closer to <i>B</i> (<i>r</i><sub>B</sub> = 0.377'') than to <i>A</i> (<i>r</i><sub>A</sub> = 0.426''). Across 83 <i>Gaia</i> DR4 epochs spanning a &gt;1.0 mag bowl-shaped variation, our coupled GP measures &Delta;<i>t</i><sub>AB</sub> = +82.2 &plusmn; 4.6 d (&Delta;BIC = +19.1), matching the Fermat sign (<i>A</i> leads <i>B</i>) predicted by the deflector position. Public HST ACS/WFC F814W imaging (Program 17308; Figure 6A) directly confirms this central lensing galaxy at +230.8&sigma; after Gaia-anchored PSF subtraction ((89.397905&deg;, &minus;29.993214&deg;), &sigma;<sub>cen</sub> = 0.020'', <i>r</i><sub>A</sub> = 0.495'', <i>r</i><sub>B</sub> = 0.300'', <i>q</i><sub>light</sub> = 0.637, F814W<sub>AB</sub> = 22.66).</p>
 
-<figure>
+<figure class="fullwidth">
   <img src="figures/fig4_j0557_discovery_lc.png" alt="DR4Gaia0557-2959 light curve" />
   <figcaption><strong>Figure 2.</strong> <i>Gaia</i> DR4 light curves and GP delay scan for our unconfirmed strong-lens discovery DR4Gaia055735.500&minus;295936.06 (Dossier #11), showing a global likelihood peak at &Delta;<i>t</i><sub>AB</sub> = +82.2 &plusmn; 4.6 d (&Delta;BIC = +19.1).</figcaption>
 </figure>
 
-<figure>
+<figure class="fullwidth">
   <img src="figures/fig5_j0557_discovery_dr10.png" alt="DR4Gaia0557-2959 DR10" />
   <figcaption><strong>Figure 3.</strong> Legacy DR10 <i>griz</i> coadd, 2-PSF Tractor model, and red (<i>i</i>+<i>z</i>) residual for DR4Gaia055735.500&minus;295936.06, revealing a +13.4&sigma; inter-image lensing galaxy centered dead-between <i>Gaia</i> components <i>A</i> and <i>B</i>.</figcaption>
 </figure>
@@ -252,7 +258,7 @@ HTML_DOC = """<!DOCTYPE html>
 <h2>4. Four-Image Quad GP and EPL+Shear Modeling</h2>
 <p>Pairwise fits discard half the transit information in quadruple lenses. We extend our GP kernel (<code>MultiImageMicrolensedDRWKernel</code>) to couple <i>N</i><sub>img</sub> &isin; {3, 4} light curves onto one latent DRW source shifted by <b>&Delta;t</b> = (0, &Delta;<i>t</i><sub>AB</sub>, &Delta;<i>t</i><sub>AC</sub>, &Delta;<i>t</i><sub>AD</sub>), using sequential marginal conditioning ({<i>A</i>,<i>B</i>} &rarr; {<i>A</i>,<i>B</i>,<i>C</i>} &rarr; {<i>A</i>,<i>B</i>,<i>C</i>,<i>D</i>}) followed by full-dimensional JAX L-BFGS-B polishing. We pair this with an exact analytical Singular Isothermal Ellipsoid (Kormann et al. 1994) and Tessore&ndash;Metcalf Elliptical Power-Law (Tessore &amp; Metcalf 2015) plus external shear solver that evaluates complex <sub>2</sub><i>F</i><sub>1</sub> deflections and Euler-homogeneous potentials &psi;<sub>EPL</sub> = (<i>x'</i>&alpha;<sub>x'</sub> + <i>y'</i>&alpha;<sub>y'</sub>)/(3 &minus; &gamma;') to machine precision.</p>
 
-<figure>
+<figure class="fullwidth">
   <img src="figures/fig2_2m1134_quad_sie_gp.png" alt="2M1134-2103 quad fit" />
   <figcaption><strong>Figure 4.</strong> Simultaneous four-image GP light-curve fit and astrometric <code>SIE+Shear</code> Fermat model for 2M1134&minus;2103 (&Delta;BIC = +113.2, image-plane RMS = 0.21 mas). The astrometric model independently predicts the exact measured arrival order <i>C</i> (MIN) &rarr; <i>A</i> (MIN) &rarr; <i>B</i> (SAD) &rarr; <i>D</i> (SAD).</figcaption>
 </figure>
@@ -268,20 +274,20 @@ HTML_DOC = """<!DOCTYPE html>
 <h3>5.2 Red-Sequence Photo-<i>z</i><sub>d</sub> and All-35 MAST Archival HST Astrometry</h3>
 <p>For newly delayed doubles lacking spectroscopic lens redshifts, we calibrate an empirical DECam <i>griz</i> plus <code>unWISE</code> <i>W1</i> passive early-type red-sequence template (Zhou et al. 2021) against our spectroscopic deflector anchors: DES J2100&minus;4452 (<i>z</i><sub>spec</sub> = 0.203 &rarr; 0.168 &plusmn; 0.061, &minus;0.57&sigma;), SDSS J1335+0118 (0.440 &rarr; 0.525 &plusmn; 0.254, +0.34&sigma;), and DES J0407&minus;5006 (0.595 &rarr; 0.458 &plusmn; 0.165, &minus;0.83&sigma;). Applying this estimator to the resolved multi-band <code>DEV</code> deflectors of J0504&minus;2446 and J1206&minus;2543 yields <i>z</i><sub>d</sub> = 0.445 &plusmn; 0.082 and <i>z</i><sub>d</sub> = 0.693 &plusmn; 0.075, respectively.</p>
 
-<figure>
+<figure class="fullwidth">
   <img src="figures/fig6_ps2244_hst_f160w.png" alt="PS J2244-0550 HST F160W" />
   <figcaption><strong>Figure 5.</strong> Public HST WFC3/IR F160W (Program 17455) imaging and empirical PSF subtraction for PS J2244&minus;0550 (<i>z</i><sub>s</sub> = 2.84). Radial PSF subtraction reveals the optical-dropout lensing galaxy at +83.7&sigma; between <i>A</i> and <i>B</i> (<i>r</i><sub>A</sub> = 0.591'', <i>r</i><sub>B</sub> = 0.443''), confirming the Fermat sign of our +34.9 &plusmn; 5.1 d <i>Gaia</i> DR4 delay.</figcaption>
-</figure>
-
-<figure class="fullwidth">
-  <img src="figures/fig7_hst_psf_subtraction.png" alt="HST PSF subtraction gallery" style="max-height: 7.4in;" />
-  <figcaption><strong>Figure 6.</strong> Gaia-anchored multi-Moffat PSF subtraction on public HST cutouts from our all-35 MAST sweep. <strong>A:</strong> ACS/WFC F814W confirmation of Dossier #11 (J0557&minus;2959; +230.8&sigma;, <i>r</i><sub>A</sub> = 0.495'', <i>r</i><sub>B</sub> = 0.300'', <i>q</i><sub>light</sub> = 0.637). <strong>B:</strong> ACS/WFC F814W imaging of J0504&minus;2446 (+583.3&sigma;, <i>q</i><sub>light</sub> = 0.508), resolving a face-on spiral lensing galaxy and Einstein ring. <strong>C:</strong> ACS/WFC F814W imaging of PS J2122&minus;1621 (+348.5&sigma;, <i>q</i><sub>light</sub> = 0.971), tightening the centroid error 11&times; from 0.22'' to 0.020''. <strong>D:</strong> WFC3/IR F160W imaging of 2M1134&minus;2103 (+381.1&sigma;, <i>q</i><sub>light</sub> = 0.833), anchoring the central quad deflector to 0.031''.</figcaption>
 </figure>
 
 <p>Querying STScI MAST across all 35 watchlist targets identifies public HST and/or JWST imaging for 16 systems, including 8 of our 11 active cosmology lenses and Dossier #11. GraL J0045&minus;3937 and J0209&minus;3841 have no executed HST exposures yet and remain in our audit sample. For PS J2244&minus;0550 (Figure 5), radial PSF subtraction on public WFC3/IR F160W (Program 17455) detects the optical-dropout deflector at +83.7&sigma; (<i>r</i><sub>A</sub> = 0.591'', <i>r</i><sub>B</sub> = 0.443''), promoting it into the cosmology sample (<i>z</i><sub>d</sub> = 1.00 &plusmn; 0.25). Across six additional active lenses (DES J0407&minus;5006, 2M1134&minus;2103, GraL J2103&minus;0850, PS J2122&minus;1621, J1233&minus;0227, and J0504&minus;2446) plus Dossier #11, Gaia-anchored Moffat PSF subtraction yields dead-center deflector centroids (0.020''&ndash;0.052'') and sky-aligned light-profile ellipticities (<i>q</i><sub>light</sub>, PA; Figure 6). HST reveals strong deflector ellipticity in DES J0407&minus;5006 (<i>q</i><sub>light</sub> = 0.411, PA = 63.9&deg;), J0504&minus;2446 (0.508, 154.7&deg;, spiral disk), and J1233&minus;0227 (0.519, 60.6&deg;), contrasted with nearly circular PS J2122&minus;1621 (0.971, 54.6&deg;).</p>
 
 <h3>5.3 Hierarchical Bayesian (<i>H</i><sub>0</sub>, &mu;<sub>&gamma;'</sub>) Inference</h3>
 <p>Following TDCOSMO IV (Birrer et al. 2020), we evaluate warm-started EPL+shear Fermat curves across &gamma;' &isin; [1.70, 2.30], marginalize &kappa;<sub>ext</sub> analytically via the Sherman&ndash;Morrison rank-1 formula (preserving cosmology-free multi-delay ratio constraints on quads), propagate Kochanek's 2-image deflector-centroid Fermat variance &delta;(&Delta;&phi;<sub>AB</sub>) = &Delta;&theta;<sub>AB</sub>&sigma;<sub>d</sub> (Kochanek 2002), integrate (<i>z</i><sub>d</sub>, <i>z</i><sub>s</sub>) via 7-point Gauss&ndash;Hermite quadrature, and marginalize individual lens slopes &gamma;'<sub>i</sub> ~ <i>N</i>(&mu;<sub>&gamma;'</sub>, 0.10<sup>2</sup>). For 2-image doubles with HST morphology, we anchor the total mass axis ratio to a light-traces-mass prior (<i>q</i><sub>mass</sub> &approx; 0.25 + 0.75 <i>q</i><sub>light</sub> &plusmn; 0.12, PA<sub>mass</sub> = PA<sub>light</sub> &plusmn; 18&deg;) and include a physically calibrated 2-image quadrupole/shear fractional systematic floor (12% for HST early-type doubles, 16% for ground-only doubles, 18% for spiral-disk J0504&minus;2446, and 0% for 4-image quads).</p>
+
+<figure class="fullwidth">
+  <img src="figures/fig7_hst_psf_subtraction.png" alt="HST PSF subtraction gallery" style="max-height: 8.1in; width: auto; max-width: 100%;" />
+  <figcaption><strong>Figure 6.</strong> Gaia-anchored multi-Moffat PSF subtraction on public HST cutouts from our all-35 MAST sweep. <strong>A:</strong> ACS/WFC F814W confirmation of Dossier #11 (J0557&minus;2959; +230.8&sigma;, <i>r</i><sub>A</sub> = 0.495'', <i>r</i><sub>B</sub> = 0.300'', <i>q</i><sub>light</sub> = 0.637). <strong>B:</strong> ACS/WFC F814W imaging of J0504&minus;2446 (+583.3&sigma;, <i>q</i><sub>light</sub> = 0.508), resolving a face-on spiral lensing galaxy and Einstein ring. <strong>C:</strong> ACS/WFC F814W imaging of PS J2122&minus;1621 (+348.5&sigma;, <i>q</i><sub>light</sub> = 0.971), tightening the centroid error 11&times; from 0.22'' to 0.020''. <strong>D:</strong> WFC3/IR F160W imaging of 2M1134&minus;2103 (+381.1&sigma;, <i>q</i><sub>light</sub> = 0.833), anchoring the central quad deflector to 0.031''.</figcaption>
+</figure>
 
 <figure class="fullwidth">
   <img src="figures/fig1_h0_hierarchy.png" alt="11-lens H0 hierarchy" />

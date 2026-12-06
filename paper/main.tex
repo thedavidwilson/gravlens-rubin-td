@@ -43,12 +43,12 @@ Let $y_i$ denote flux measurements at times $t_i$ across bands $b_i$ and lensed 
 
 We implement both models in JAX (\texttt{tinygp}, x64 precision), scan $\Delta t_{AB} \in [-600, +600]$\,d on a vectorized grid, and polish the top peaks jointly over all hyperparameters with L-BFGS-B. Evidence for gravitational lensing is quantified by $\Delta\mathrm{BIC} = 2\Delta\ln\mathcal{L} - \Delta k \ln N$ against an uncoupled null model ($\mathcal{H}_0$) in which $A$ and $B$ vary as independent DRWs. Delay uncertainties take the envelope of local profile-likelihood curvature and Wilks $\Delta\ln\mathcal{L} = -0.5$ and $-2.0$ widths so coarse scan ripples do not underestimate $\sigma_{\Delta t}$.
 
-\begin{figure}[t]
+\begin{figure*}[t]
   \centering
-  \includegraphics[width=\columnwidth]{figures/fig3_j0504_delay.png}
+  \includegraphics[width=\textwidth]{figures/fig3_j0504_delay.png}
   \caption{First cosmological time-delay measurement for J0504$-$2446 (2959785663027256832; $z_s = 0.771$). Across 113 \textit{Gaia} DR4 epochs spanning four flare cycles, shifting image~$B$ by $+40.8$\,d ($\Delta t_{AB} = -40.8 \pm 2.0$\,d, $r = +0.934$, $\Delta\mathrm{BIC} = +53.9$) aligns every inflection point. The resolved Legacy DR10 \texttt{DEV} lens galaxy sits closer to $A$ ($r_A = 1.01''$) than to $B$ ($r_B = 1.22''$), independently confirming that $B$ is the outer Fermat minimum and must arrive first.}
   \label{fig:j0504}
-\end{figure}
+\end{figure*}
 
 \begin{table*}[t]
 \centering
@@ -82,29 +82,29 @@ Three systems illustrate the necessity of the differential microlensing kernel \
 \subsection{New Time-Delay Strong Lens: DR4Gaia055735.500$-$295936.06}
 Among 13 unconfirmed Southern candidates cataloged in our follow-up dossiers, DR4Gaia055735.500$-$295936.06 (2903331715240526592; Dossier~\#11) exhibits every photometric, morphological, and temporal signature of a strongly lensed quasar prior to confirmation spectroscopy (Figures~\ref{fig:j0557lc} and \ref{fig:j0557dr10}). \textit{Gaia} DR4 resolves two zero-PM point sources separated by $0.795''$ along $\mathrm{PA} = 174.4^\circ$ ($G_A = 19.46$, $G_B = 20.66$, $z_{\mathrm{qsoc}} = 1.661$). Legacy DR10 deblends both images as achromatic \texttt{PSF+PSF} sources ($\Delta(g-r) = 0.155$\,mag, $(W1-W2)_{\mathrm{Vega}} = +1.05$\,mag) and exposes a $+13.4\sigma$ red ($i+z$) lensing-galaxy residual centered at $(89.397889^\circ, -29.993235^\circ)$, slightly closer to $B$ ($r_B = 0.377''$) than to $A$ ($r_A = 0.426''$). Across 83 \textit{Gaia} DR4 epochs spanning a $>1.0$\,mag bowl-shaped variation, our coupled GP measures $\Delta t_{AB} = +82.2 \pm 4.6$\,d ($\Delta\mathrm{BIC} = +19.1$), matching the Fermat sign ($A$ leads $B$) predicted by the deflector position. Public HST ACS/WFC F814W imaging (Program~17308; Figure~\ref{fig:hstgrid}A) directly confirms this central lensing galaxy at $+230.8\sigma$ after Gaia-anchored PSF subtraction ($(89.397905^\circ, -29.993214^\circ)$, $\sigma_{\mathrm{cen}} = 0.020''$, $r_A = 0.495''$, $r_B = 0.300''$, $q_{\mathrm{light}} = 0.637$, $\mathrm{F814W}_{\mathrm{AB}} = 22.66$).
 
-\begin{figure}[t]
+\begin{figure*}[t]
   \centering
-  \includegraphics[width=\columnwidth]{figures/fig4_j0557_discovery_lc.png}
+  \includegraphics[width=\textwidth]{figures/fig4_j0557_discovery_lc.png}
   \caption{\textit{Gaia} DR4 light curves and GP delay scan for our unconfirmed strong-lens discovery DR4Gaia055735.500$-$295936.06 (Dossier~\#11), showing a global likelihood peak at $\Delta t_{AB} = +82.2 \pm 4.6$\,d ($\Delta\mathrm{BIC} = +19.1$).}
   \label{fig:j0557lc}
-\end{figure}
+\end{figure*}
 
-\begin{figure}[t]
+\begin{figure*}[t]
   \centering
-  \includegraphics[width=\columnwidth]{figures/fig5_j0557_discovery_dr10.png}
+  \includegraphics[width=\textwidth]{figures/fig5_j0557_discovery_dr10.png}
   \caption{Legacy DR10 $griz$ coadd, 2-PSF Tractor model, and red ($i+z$) residual for DR4Gaia055735.500$-$295936.06, revealing a $+13.4\sigma$ inter-image lensing galaxy centered dead-between \textit{Gaia} components $A$ and $B$.}
   \label{fig:j0557dr10}
-\end{figure}
+\end{figure*}
 
 \section{Simultaneous Four-Image Quad GP and EPL+Shear Modeling}\label{sec:quads}
 Pairwise fits discard half the transit information in quadruple lenses. We extend our GP kernel (\texttt{MultiImageMicrolensedDRWKernel}) to couple $N_{\mathrm{img}} \in \{3, 4\}$ light curves onto one latent DRW source shifted by $\boldsymbol{\Delta t} = (0, \Delta t_{AB}, \Delta t_{AC}, \Delta t_{AD})$, using sequential marginal conditioning ($\{A,B\} \to \{A,B,C\} \to \{A,B,C,D\}$) followed by full-dimensional JAX L-BFGS-B polishing. We pair this with an exact analytical Singular Isothermal Ellipsoid \citep{Kormann1994} and Tessore--Metcalf Elliptical Power-Law \citep{Tessore2015} plus external shear solver that evaluates complex ${}_2F_1$ deflections and Euler-homogeneous potentials $\psi_{\mathrm{EPL}} = (x'\alpha_{x'} + y'\alpha_{y'})/(3-\gamma')$ to machine precision.
 
-\begin{figure}[t]
+\begin{figure*}[t]
   \centering
-  \includegraphics[width=\columnwidth]{figures/fig2_2m1134_quad_sie_gp.png}
+  \includegraphics[width=\textwidth]{figures/fig2_2m1134_quad_sie_gp.png}
   \caption{Simultaneous four-image GP light-curve fit and astrometric \texttt{SIE+Shear} Fermat model for 2M1134$-$2103 ($\Delta\mathrm{BIC} = +113.2$, image-plane RMS $= 0.21$\,mas). The astrometric model independently predicts the exact measured arrival order $C\text{ (MIN)} \to A\text{ (MIN)} \to B\text{ (SAD)} \to D\text{ (SAD)}$.}
   \label{fig:2m1134}
-\end{figure}
+\end{figure*}
 
 Across all seven blindly recovered Southern quads, astrometric inversions achieve $0.09$--$1.14$\,mas image-plane RMS. On 2M1134$-$2103 (Figure~\ref{fig:2m1134}), conditioning all four \textit{Gaia} DR4 light curves ($132$ binned epochs down to $G_D = 18.99$) raises $\Delta\mathrm{BIC}$ from $+48.0$ (2-image) to $+113.2$ and measures the full delay vector:
 \begin{equation}
@@ -120,12 +120,12 @@ To break the mass-sheet degeneracy $\Delta t \propto (1-\kappa_{\mathrm{ext}}) D
 \subsection{Red-Sequence Photo-$z_d$ and All-35 MAST Archival HST Astrometry}
 For newly delayed doubles lacking spectroscopic lens redshifts, we calibrate an empirical DECam $griz$ plus \texttt{unWISE} $W1$ passive early-type red-sequence template \citep{Zhou2020} against our spectroscopic deflector anchors: DES~J2100$-$4452 ($z_{\mathrm{spec}} = 0.203 \to 0.168 \pm 0.061$, $-0.57\sigma$), SDSS~J1335$+$0118 ($0.440 \to 0.525 \pm 0.254$, $+0.34\sigma$), and DES~J0407$-$5006 ($0.595 \to 0.458 \pm 0.165$, $-0.83\sigma$). Applying this estimator to the resolved multi-band \texttt{DEV} deflectors of J0504$-$2446 and J1206$-$2543 yields $z_d = 0.445 \pm 0.082$ and $z_d = 0.693 \pm 0.075$, respectively.
 
-\begin{figure}[t]
+\begin{figure*}[t]
   \centering
-  \includegraphics[width=\columnwidth]{figures/fig6_ps2244_hst_f160w.png}
+  \includegraphics[width=\textwidth]{figures/fig6_ps2244_hst_f160w.png}
   \caption{Public HST WFC3/IR F160W (Program~17455) imaging and empirical PSF subtraction for PS~J2244$-$0550 ($z_s = 2.84$). Radial PSF subtraction reveals the optical-dropout lensing galaxy at $+83.7\sigma$ between $A$ and $B$ ($r_A = 0.591''$, $r_B = 0.443''$), confirming the Fermat sign of our $+34.9 \pm 5.1$\,d \textit{Gaia} DR4 delay.}
   \label{fig:hst2244}
-\end{figure}
+\end{figure*}
 
 \begin{figure*}[t]
   \centering
