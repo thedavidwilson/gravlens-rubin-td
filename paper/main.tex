@@ -1,0 +1,156 @@
+\documentclass[11pt,twocolumn]{article}
+\usepackage[margin=0.8in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{natbib}
+\usepackage[colorlinks=true,citecolor=blue,urlcolor=blue,linkcolor=blue]{hyperref}
+
+\title{Blind Strong-Lens Time Delays, New Southern Candidates, and Hierarchical $H_0$ Cosmography from Public Gaia DR4, Rubin LSST, DESI Legacy DR10, and HST Data}
+\author{David Wilson\thanks{Code and reproducible catalogs: \url{https://github.com/thedavidwilson/gravlens-rubin-td}}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We present an end-to-end strong-lensing discovery, time-delay measurement, and hierarchical cosmography pipeline built strictly from public survey archives: ESA \textit{Gaia} Data Release~4 (\texttt{GravLens}), Vera C.\ Rubin Observatory live alerts via Fink LSST, DESI Legacy Survey DR10 imaging, and archival \textit{Hubble Space Telescope} (HST) cutouts. Across seven targeted Southern-sky sweeps ($\delta \le +5^\circ$), zero-parallax and zero-proper-motion screening combined with Legacy DR10 Tractor and \texttt{unWISE} forced photometry achieves 98.2\% extragalactic purity on compact doubles ($0.40'' \le \theta_{AB} \le 2.50''$). Using a JAX (\texttt{tinygp}) multi-band Damped Random Walk (DRW) Gaussian process with an additive Mat\'ern-5/2 differential microlensing kernel, we recover 22 published Southern strongly lensed quasars blindly. We report first-ever cosmological time delays for six known lenses lacking prior measurements: J0504$-$2446 ($\Delta t_{AB} = -40.8 \pm 2.0$\,d, $\Delta\mathrm{BIC} = +53.9$), PS~J2244$-$0550 ($+34.9 \pm 5.1$\,d, $+37.2$), J0209$-$3841 ($+47.2 \pm 6.0$\,d, $+29.6$), GraL~J0045$-$3937 ($+34.7 \pm 3.3$\,d, $+24.3$), J1206$-$2543 ($+95.9 \pm 5.3$\,d, $+18.5$), and Benchmark~\#42 ($-32.0 \pm 5.1$\,d, $+10.4$). We also identify 13 unconfirmed Southern candidates for spectroscopic follow-up, led by DR4Gaia055735.500$-$295936.06 ($\theta_{AB} = 0.80''$, $z_{\mathrm{qsoc}} = 1.661$, $+13.4\sigma$ red deflector residual, and $\Delta t_{AB} = +82.2 \pm 4.6$\,d, $\Delta\mathrm{BIC} = +19.1$). For the quadruple lens 2M1134$-$2103, a simultaneous four-image GP fit yields $\Delta\mathrm{BIC} = +113.2$ with $\Delta t_{AC} = -3.1 \pm 1.5$\,d, $\Delta t_{AB} = +19.4 \pm 1.8$\,d, and $\Delta t_{AD} = +44.1 \pm 2.2$\,d, matching the arrival order predicted by our elliptical power-law plus shear model. Measuring external convergence $\kappa_{\mathrm{ext}}$ across 33 sightlines (17 lenses and 16 matched controls) from 20,750 DR10 Tractor sources and incorporating an $+83.7\sigma$ HST WFC3/IR F160W deflector detection in PS~J2244$-$0550 ($r_A = 0.591''$, $r_B = 0.443''$), our 11-lens (13-delay) hierarchical Bayesian inference yields $H_0 = 59.3^{+9.4}_{-8.3}\,\mathrm{km\,s^{-1}\,Mpc^{-1}}$ ($\mu_{\gamma'} = 1.97 \pm 0.06$) under a SLACS slope prior, consistent with Planck~2018 ($0.86\sigma$) and SH0ES ($1.45\sigma$).
+\end{abstract}
+
+\section{Introduction}
+Strongly lensed quasars provide a geometric distance ladder that is independent of local Cepheid or Type~Ia supernova calibrations \citep{Kochanek2002,Birrer2020}. When a background active galactic nucleus (AGN) varies intrinsically, observers record the same flux fluctuations in each lensed image shifted by the Fermat arrival-time delay $\Delta t_{ij} = (D_{\Delta t}/c)\,\Delta\phi_{ij}$, where the time-delay distance $D_{\Delta t} = (1+z_d) D_d D_s / D_{ds} \propto H_0^{-1}$ scales inversely with the Hubble constant. Two observational bottlenecks have historically limited the sample size of cosmography-grade lenses: dedicated multi-year ground-based optical monitoring campaigns \citep{Millon2020} and the selection of sub-arcsecond multiplets free of Galactic stellar blends.
+
+Two public datasets released in late 2026 remove both bottlenecks in the Southern hemisphere. First, ESA \textit{Gaia} Data Release~4 (\texttt{GravLens}; \citealt{Galluccio2026}) clustered 5.5\,yr of transit-level detections around 4.6~million quasars, releasing component-level positions and epoch photometry for thousands of candidate multiplets down to $G \approx 20.7$. Second, the Vera C.\ Rubin Observatory alert stream, distributed publicly through brokers such as Fink LSST \citep{Moller2021}, provides deep $ugrizy$ difference imaging, 12-month trailing forced photometry, and $30\times30$ pixel cutouts. Unlike blind unresolved echo searches \citep{LagunaMiralles2026}, anchoring Rubin alerts and DESI Legacy Survey DR10 imaging \citep{Dey2019} directly to \textit{Gaia} DR4 space-resolved component coordinates fixes image separations, position angles, and macro flux ratios before time-series modeling begins.
+
+In this paper, we combine \textit{Gaia} DR4 epoch photometry, Fink LSST alerts, Legacy DR10 multi-band imaging, and archival HST cutouts in a laptop-scale pipeline ($<40$\,MB local data footprint). Section~\ref{sec:selection} describes our zero-proper-motion Southern selection and multi-survey triage. Section~\ref{sec:delays} presents the coupled DRW and Mat\'ern-5/2 microlensing GP time-delay engine and our 22 blind lens recoveries, including six first-ever delays and the new time-delay lens candidate DR4Gaia055735.500$-$295936.06. Section~\ref{sec:quads} details the simultaneous four-image GP and elliptical power-law (EPL) plus shear Fermat modeling of Southern quadruples. Section~\ref{sec:h0} derives external convergences $\kappa_{\mathrm{ext}}$, red-sequence deflector photometric redshifts, archival HST astrometry for PS~J2244$-$0550, and our 11-lens hierarchical $H_0$ posterior. Section~\ref{sec:watch} summarizes our operational daily Rubin watchlist monitor, and Section~\ref{sec:conclusions} concludes.
+
+\section{Sample Selection and Multi-Survey Triage}\label{sec:selection}
+
+\subsection{Gaia DR4 GravLens Queries and Zero-PM Hygiene}
+We query \texttt{gaiadr4.grav\_lens\_component} across the Rubin Southern footprint ($\delta \le +5^\circ$) in two complementary modes: (i) $N_{\mathrm{comp}} \ge 3$ multiplets targeting quadruple lenses and asymmetric quasar-plus-deflector systems (Sweeps~\#1--\#6), and (ii) compact two-component doubles ($0.40'' \le \theta_{AB} \le 2.50''$, $|\Delta G| \le 2.0$\,mag; Sweep~\#7). Because \texttt{HESIOD} classifier scores are omitted (\texttt{NaN}) for many closely blended sub-arcsecond pairs lacking separate BP/RP spectra, Sweep~\#7 runs two single-table B-tree queries: Prong~7A selects dual-varying pairs (\texttt{is\_quasar='true'} and $G$-band scatter $\sigma_G \ge 0.048$\,mag on both components, retaining \texttt{HESIOD=NaN}), and Prong~7B selects high-confidence scored doubles (\texttt{hesiod\_score\_mean} $\ge 0.65$).
+
+Every candidate is cross-matched via primary-key lookup against \texttt{gaiadr3.gaia\_source} to enforce zero parallax ($\mathrm{SNR}_{\varpi} < 3.0$) and zero proper motion ($\mathrm{SNR}_{\mu} < 3.5$). After $2.5''$ sky deduplication, Sweep~\#7 yields 167 unique compact Southern doubles, including 38 unscored (\texttt{HESIOD=NaN}) pairs and 161 systems absent from our earlier cohorts. Only four of the 167 systems overlap the 63-lens benchmark table of \citet{Galluccio2026}.
+
+\subsection{Legacy DR10 Photometry, unWISE AGN Colors, and Rubin Alerts}
+For all 167 Sweep~\#7 doubles and our earlier multiplet cohorts, we retrieve DESI Legacy Survey DR10 Tractor catalogs and \texttt{unWISE} forced photometry within $6''$. True lensed quasars exhibit either achromatic point-source (\texttt{PSF+PSF}) optical colors with hot-dust mid-infrared excess $(W1 - W2)_{\mathrm{Vega}} \ge 0.5$\,mag, or a resolved red early-type deflector (\texttt{DEV}/\texttt{SER}/\texttt{REX}) between the images. Across all 167 Sweep~\#7 systems, only 3 (1.8\%) fail as Galactic stellar contaminants, establishing 98.2\% extragalactic purity and isolating 131 high-grade AGN or intervening-deflector leads.
+
+We cross-match all candidates against live Rubin LSST alerts via Fink \citep{Moller2021} within $4.5''$, retrieving 12-month trailing forced photometry and $30\times30$ pixel Science, Template, and Difference cutouts. To guard against Differential Chromatic Refraction (DCR) shifts mimicking off-center lensed image flickering at high airmass, we project difference-image centroid offsets onto both the \textit{Gaia} multiplet axis and the local Cerro Pach\'on parallactic angle \citep{Temple2026}. Multimodal cutout triage uses \texttt{gemini-embedding-2} (768-d morphology clustering) and \texttt{gemini-decision-1} (calibrated artifact vs.\ off-center flicker probabilities), governed by a declarative stage-aware \texttt{model\_router} that restricts routine steps to specialized or low-tier models.
+
+\section{Coupled GP Time-Delay Measurements}\label{sec:delays}
+
+\subsection{Multi-Band DRW and Mat\'ern-5/2 Microlensing Model}
+Let $y_i$ denote flux measurements at times $t_i$ across bands $b_i$ and lensed components $c_i \in \{A, B\}$. Under the coupled static model (\texttt{M1\_STATIC\_DRW}), both images sample a single latent intrinsic DRW process with characteristic timescale $\tau_{\mathrm{DRW}}$, band amplitudes $A_b$, macro flux ratio $r_{BA} = F_B / F_A$, and arrival-time delay $\Delta t_{AB}$ (where $\Delta t_{AB} > 0$ means image~$A$ leads image~$B$). To absorb smooth extrinsic variations from stars in the lensing galaxy, our extended model (\texttt{M2\_MICROLENSED}) adds an independent Mat\'ern-5/2 kernel ($\sigma_\mu, \tau_\mu$) on image~$B$. Per-(component, band) offsets and linear drift terms are profiled analytically via generalized least squares, so \texttt{M1} is strictly nested inside \texttt{M2}.
+
+We implement both models in JAX (\texttt{tinygp}, x64 precision), scan $\Delta t_{AB} \in [-600, +600]$\,d on a vectorized grid, and polish the top peaks jointly over all hyperparameters with L-BFGS-B. Evidence for gravitational lensing is quantified by $\Delta\mathrm{BIC} = 2\Delta\ln\mathcal{L} - \Delta k \ln N$ against an uncoupled null model ($\mathcal{H}_0$) in which $A$ and $B$ vary as independent DRWs. Delay uncertainties take the envelope of local profile-likelihood curvature and Wilks $\Delta\ln\mathcal{L} = -0.5$ and $-2.0$ widths so coarse scan ripples do not underestimate $\sigma_{\Delta t}$.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig3_j0504_delay.png}
+  \caption{First cosmological time-delay measurement for J0504$-$2446 (2959785663027256832; $z_s = 0.771$). Across 113 \textit{Gaia} DR4 epochs spanning four flare cycles, shifting image~$B$ by $+40.8$\,d ($\Delta t_{AB} = -40.8 \pm 2.0$\,d, $r = +0.934$, $\Delta\mathrm{BIC} = +53.9$) aligns every inflection point. The resolved Legacy DR10 \texttt{DEV} lens galaxy sits closer to $A$ ($r_A = 1.01''$) than to $B$ ($r_B = 1.22''$), independently confirming that $B$ is the outer Fermat minimum and must arrive first.}
+  \label{fig:j0504}
+\end{figure}
+
+\begin{table*}[t]
+\centering
+\caption{Selected blind time-delay recoveries and new discoveries from \textit{Gaia} DR4 + Legacy DR10 (Sweep~\#7 and multi-image quads).}
+\label{tab:delays}
+\small
+\begin{tabular}{llrrrrrl}
+\toprule
+System & \textit{Gaia} DR4 ID & $\theta_{AB}$ ($''$) & $z_s$ & Red Resid. & $\Delta t_{AB}$ (d) & $\Delta\mathrm{BIC}$ & Notes / Prior Delay \\
+\midrule
+2M1134$-$2103 & 3541826024524572544 & 3.68 & 2.770 & $+21.7\sigma$ & $+19.4 \pm 1.8$ & $+113.2$ & 4-img quad ($\Delta t_{AD} = +44.1 \pm 2.2$\,d) \\
+J0504$-$2446 & 2959785663027256832 & 2.02 & 0.771 & $+36.2\sigma$ & $-40.8 \pm 2.0$ & $+53.9$ & \textbf{First $\Delta t$}; resolved \texttt{DEV} lens \\
+PS~J2244$-$0550 & 2623596445097415040 & 1.02 & 2.840 & $+16.4\sigma$ & $+34.9 \pm 5.1$ & $+37.2$ & \textbf{First $\Delta t$}; HST F160W $+83.7\sigma$ lens \\
+J0209$-$3841 & 4964421000865877248 & 1.27 & 2.870 & $+39.1\sigma$ & $+47.2 \pm 6.0$ & $+29.6$ & \textbf{First $\Delta t$}; $r = +0.804$ \\
+Benchmark~\#62 & 4402058736409076096 & 0.84 & --- & $+19.0\sigma$ & $-19.0 \pm 6.0$ & $+28.5$ & $-17.0 \pm 16.0$\,d \citep{Galluccio2026} \\
+GraL~J0045$-$3937 & 4999447421238071936 & 1.12 & 1.850 & $+71.7\sigma$ & $+34.7 \pm 3.3$ & $+24.3$ & \textbf{First $\Delta t$}; \texttt{M2} $+23.4$ BIC gain \\
+SDSS~J1335$+$0118 & 3711531005707407104 & 1.60 & 1.571 & $+83.9\sigma$ & $+64.9 \pm 13.0$ & $+24.2$ & $56.0 \pm 5.9$\,d \citep{Millon2020} \\
+DES~J0407$-$5006 & 4830236636170244480 & 1.72 & 1.515 & $+46.3\sigma$ & $+123.7 \pm 4.1$ & $+22.1$ & $128.4^{+3.5}_{-3.8}$\,d; 12-yr Gaia+Rubin \\
+DR4Gaia0557$-$2959 & 2903331715240526592 & 0.80 & 1.661 & $+13.4\sigma$ & $+82.2 \pm 4.6$ & $+19.1$ & \textbf{New time-delay lens (Dossier~\#11)} \\
+J1206$-$2543 & 3488423122720350976 & 2.06 & 1.765 & $+17.8\sigma$ & $+95.9 \pm 5.3$ & $+18.5$ & \textbf{First $\Delta t$}; resolved \texttt{DEV} lens \\
+Benchmark~\#42 & 2455548531017809920 & 0.94 & --- & $+38.9\sigma$ & $-32.0 \pm 5.1$ & $+10.4$ & \textbf{First $\Delta t$}; unscored in \texttt{GravLens} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{First-Ever Time Delays and Blind Lens Recoveries}
+Fetching 6,002 \textit{Gaia} DR4 transit rows across the top 45 Sweep~\#7 extragalactic leads and 63 Legacy DR10 FITS cutouts across all 21 $\Delta\mathrm{BIC} \ge +10$ detections yields 9 non-zero cosmological time delays (Table~\ref{tab:delays}) and brings our cumulative blind recovery tally across Sweeps~\#1--\#7 to 22 published Southern lenses. Six confirmed lenses receive their first time-delay measurements here: J0504$-$2446 (Figure~\ref{fig:j0504}), PS~J2244$-$0550, J0209$-$3841, GraL~J0045$-$3937, J1206$-$2543, and Benchmark~\#42.
+
+Three systems illustrate the necessity of the differential microlensing kernel \texttt{M2\_MICROLENSED}: static DRW fails on SDSS~J0924$+$0219 ($\Delta\mathrm{BIC} = -11.1$), SDSS~J1332$+$0347 ($-2.1$), and GraL~J0045$-$3937 ($+0.8$), whereas \texttt{M2} raises their evidence by $+34.2$, $+20.6$, and $+23.4$ BIC units, respectively. Conversely, we flag a critical systematic on sub-arcsecond zero-delay pairs lacking a detected lens galaxy: DES~J0120$-$4354 ($\theta_{AB} = 0.88''$, $-0.2\sigma$ DR10 residual) produces $\Delta\mathrm{BIC} = +51.4$ at $\Delta t_{AB} = -0.35$\,d but hits the lower $\tau_{\mathrm{DRW}} = 15$\,d bound, consistent with scan-angle PSF crosstalk at $<0.9''$. We therefore require either a non-zero cosmological delay or a detected red deflector residual before advancing any candidate.
+
+\subsection{New Time-Delay Strong Lens: DR4Gaia055735.500$-$295936.06}
+Among 13 unconfirmed Southern candidates cataloged in our follow-up dossiers, DR4Gaia055735.500$-$295936.06 (2903331715240526592; Dossier~\#11) exhibits every photometric, morphological, and temporal signature of a strongly lensed quasar prior to confirmation spectroscopy (Figures~\ref{fig:j0557lc} and \ref{fig:j0557dr10}). \textit{Gaia} DR4 resolves two zero-PM point sources separated by $0.795''$ along $\mathrm{PA} = 174.4^\circ$ ($G_A = 19.46$, $G_B = 20.66$, $z_{\mathrm{qsoc}} = 1.661$). Legacy DR10 deblends both images as achromatic \texttt{PSF+PSF} sources ($\Delta(g-r) = 0.155$\,mag, $(W1-W2)_{\mathrm{Vega}} = +1.05$\,mag) and exposes a $+13.4\sigma$ red ($i+z$) lensing-galaxy residual centered at $(89.397889^\circ, -29.993235^\circ)$, slightly closer to $B$ ($r_B = 0.377''$) than to $A$ ($r_A = 0.426''$). Across 83 \textit{Gaia} DR4 epochs spanning a $>1.0$\,mag bowl-shaped variation, our coupled GP measures $\Delta t_{AB} = +82.2 \pm 4.6$\,d ($\Delta\mathrm{BIC} = +19.1$), matching the Fermat sign ($A$ leads $B$) predicted by the deflector position.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig4_j0557_discovery_lc.png}
+  \caption{\textit{Gaia} DR4 light curves and GP delay scan for our unconfirmed strong-lens discovery DR4Gaia055735.500$-$295936.06 (Dossier~\#11), showing a global likelihood peak at $\Delta t_{AB} = +82.2 \pm 4.6$\,d ($\Delta\mathrm{BIC} = +19.1$).}
+  \label{fig:j0557lc}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig5_j0557_discovery_dr10.png}
+  \caption{Legacy DR10 $griz$ coadd, 2-PSF Tractor model, and red ($i+z$) residual for DR4Gaia055735.500$-$295936.06, revealing a $+13.4\sigma$ inter-image lensing galaxy centered dead-between \textit{Gaia} components $A$ and $B$.}
+  \label{fig:j0557dr10}
+\end{figure}
+
+\section{Simultaneous Four-Image Quad GP and EPL+Shear Modeling}\label{sec:quads}
+Pairwise fits discard half the transit information in quadruple lenses. We extend our GP kernel (\texttt{MultiImageMicrolensedDRWKernel}) to couple $N_{\mathrm{img}} \in \{3, 4\}$ light curves onto one latent DRW source shifted by $\boldsymbol{\Delta t} = (0, \Delta t_{AB}, \Delta t_{AC}, \Delta t_{AD})$, using sequential marginal conditioning ($\{A,B\} \to \{A,B,C\} \to \{A,B,C,D\}$) followed by full-dimensional JAX L-BFGS-B polishing. We pair this with an exact analytical Singular Isothermal Ellipsoid \citep{Kormann1994} and Tessore--Metcalf Elliptical Power-Law \citep{Tessore2015} plus external shear solver that evaluates complex ${}_2F_1$ deflections and Euler-homogeneous potentials $\psi_{\mathrm{EPL}} = (x'\alpha_{x'} + y'\alpha_{y'})/(3-\gamma')$ to machine precision.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig2_2m1134_quad_sie_gp.png}
+  \caption{Simultaneous four-image GP light-curve fit and astrometric \texttt{SIE+Shear} Fermat model for 2M1134$-$2103 ($\Delta\mathrm{BIC} = +113.2$, image-plane RMS $= 0.21$\,mas). The astrometric model independently predicts the exact measured arrival order $C\text{ (MIN)} \to A\text{ (MIN)} \to B\text{ (SAD)} \to D\text{ (SAD)}$.}
+  \label{fig:2m1134}
+\end{figure}
+
+Across all seven blindly recovered Southern quads, astrometric inversions achieve $0.09$--$1.14$\,mas image-plane RMS. On 2M1134$-$2103 (Figure~\ref{fig:2m1134}), conditioning all four \textit{Gaia} DR4 light curves ($132$ binned epochs down to $G_D = 18.99$) raises $\Delta\mathrm{BIC}$ from $+48.0$ (2-image) to $+113.2$ and measures the full delay vector:
+\begin{equation}
+\Delta t_{AC} = -3.1 \pm 1.5\,\mathrm{d},\quad \Delta t_{AB} = +19.4 \pm 1.8\,\mathrm{d},\quad \Delta t_{AD} = +44.1 \pm 2.2\,\mathrm{d}.
+\end{equation}
+Our pure astrometric model ($\theta_E = 1.273''$, $q = 0.72$, external shear $\gamma = 0.29$, RMS $= 0.21$\,mas) independently recovers the observed arrival order $C \to A \to B \to D$ and predicts the cosmology-free ratio $\Delta\phi_{AD}/\Delta\phi_{AB} = 1.98$, within $1.2\sigma$ of the measured $\Delta t_{AD}/\Delta t_{AB} = 2.27 \pm 0.24$.
+
+\section{External Convergence, Archival HST Astrometry, and Hierarchical $H_0$}\label{sec:h0}
+
+\subsection{DESI Legacy DR10 $120''$ External Convergence}
+To break the mass-sheet degeneracy $\Delta t \propto (1-\kappa_{\mathrm{ext}}) D_{\Delta t}$, we query 20,750 Legacy DR10 Tractor sources across 33 sightlines (17 strong lenses and 16 matched Southern $|b| \ge 30^\circ$ control fields) inside $3.5'' \le \theta \le 120''$. Combining Faber--Jackson luminosity-weighted isothermal halo sums with H0LiCOW number-count overdensities calibrated to zero median convergence across the 16 controls ($16$--$84\%$ range $[-0.039, +0.029]$), 2M1134$-$2103 ranks highest of all 33 sightlines with $N_{120} = 105$ ($2.63\times$ control median) and $\hat{\kappa}_{\mathrm{ext}} = +0.241 \pm 0.106$, directly recovering its massive foreground galaxy group \citep{Rusu2019}. J0504$-$2446 ranks second ($N_{120} = 66$, $\hat{\kappa}_{\mathrm{ext}} = +0.148 \pm 0.070$).
+
+\subsection{Red-Sequence Photo-$z_d$ and Public HST F160W Astrometry}
+For newly delayed doubles lacking spectroscopic lens redshifts, we calibrate an empirical DECam $griz$ plus \texttt{unWISE} $W1$ passive early-type red-sequence template \citep{Zhou2020} against our spectroscopic deflector anchors: DES~J2100$-$4452 ($z_{\mathrm{spec}} = 0.203 \to 0.168 \pm 0.061$, $-0.57\sigma$), SDSS~J1335$+$0118 ($0.440 \to 0.525 \pm 0.254$, $+0.34\sigma$), and DES~J0407$-$5006 ($0.595 \to 0.458 \pm 0.165$, $-0.83\sigma$). Applying this estimator to the resolved multi-band \texttt{DEV} deflectors of J0504$-$2446 and J1206$-$2543 yields $z_d = 0.445 \pm 0.082$ and $z_d = 0.693 \pm 0.075$, respectively.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig6_ps2244_hst_f160w.png}
+  \caption{Public HST WFC3/IR F160W (Program~17455) imaging and empirical PSF subtraction for PS~J2244$-$0550 ($z_s = 2.84$). Radial PSF subtraction reveals the optical-dropout lensing galaxy at $+83.7\sigma$ between $A$ and $B$ ($r_A = 0.591''$, $r_B = 0.443''$), confirming the Fermat sign of our $+34.9 \pm 5.1$\,d \textit{Gaia} DR4 delay.}
+  \label{fig:hst2244}
+\end{figure}
+
+For the three compact ($1.02''$--$1.27''$) doubles where ground-based DECam seeing blends the lens galaxy into PSF~$B$, we queried STScI MAST. GraL~J0045$-$3937 and J0209$-$3841 have no executed HST exposures yet and remain in our audit sample. By contrast, PS~J2244$-$0550 has public HST WFC3/IR F160W (Program~17455) and ACS/WFC F814W imaging (Figure~\ref{fig:hst2244}). Azimuthally averaged radial PSF subtraction on F160W detects the high-$z$ optical-dropout lensing galaxy at $+83.7\sigma$ at $(341.047282^\circ, -5.847227^\circ)$, with $r_A = 0.591''$ and $r_B = 0.443''$ (collinear to $0.009''$). This astrometry independently confirms that $A$ leads $B$ and promotes PS~J2244$-$0550 into the cosmology sample ($z_d = 1.00 \pm 0.25$).
+
+\subsection{Hierarchical Bayesian $(H_0, \mu_{\gamma'})$ Inference}
+Following TDCOSMO~IV \citep{Birrer2020}, we evaluate warm-started EPL+shear Fermat curves across $\gamma' \in [1.70, 2.30]$, marginalize $\kappa_{\mathrm{ext}}$ analytically via the Sherman--Morrison rank-1 formula (preserving cosmology-free multi-delay ratio constraints on quads), propagate Kochanek's 2-image deflector-centroid Fermat variance $\delta(\Delta\phi_{AB}) = \Delta\theta_{AB}\,\sigma_d$ \citep{Kochanek2002}, integrate $(z_d, z_s)$ via 7-point Gauss--Hermite quadrature, and marginalize individual lens slopes $\gamma'_i \sim \mathcal{N}(\mu_{\gamma'}, 0.10^2)$.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig1_h0_hierarchy.png}
+  \caption{Four-panel summary of the 11-lens (13-delay), 33-sightline hierarchical cosmology analysis. \textbf{A:} Calibrated DR10 $120''$ external convergence $\hat{\kappa}_{\mathrm{ext}}$ across 17 lenses vs.\ 16 matched controls. \textbf{B:} Radial mass-slope $\gamma'$ and $(1-\kappa_{\mathrm{ext}})$ scaling tracks for 2M1134$-$2103, DES~J0407$-$5006, and SDSS~J1335$+$0118. \textbf{C:} Joint 2D $(H_0, \mu_{\gamma'})$ 68\% and 95\% contours under SLACS (solid) and flat (dashed) priors. \textbf{D:} Individual lens $H_0$ posteriors and combined hierarchical posterior ($H_0 = 59.3^{+9.4}_{-8.3}\,\mathrm{km\,s^{-1}\,Mpc^{-1}}$).}
+  \label{fig:h0}
+\end{figure*}
+
+Figure~\ref{fig:h0} shows the joint 11-lens posterior. A naive isothermal baseline ($\gamma' = 2.0$, $\kappa_{\mathrm{ext}} = 0$) is biased high ($H_0 = 77.5^{+1.9}_{-1.8}\,\mathrm{km\,s^{-1}\,Mpc^{-1}}$) by unmodeled positive group convergence \citep{Collett2016}. Accounting for DR10 $\kappa_{\mathrm{ext}}$, EPL slope freedom, and deflector astrometry yields:
+\begin{equation}
+H_0 = 59.3^{+9.4}_{-8.3}\,\mathrm{km\,s^{-1}\,Mpc^{-1}}, \qquad \mu_{\gamma'} = 1.97 \pm 0.06
+\end{equation}
+under a SLACS $\mu_{\gamma'} \sim \mathcal{N}(2.02, 0.06^2)$ prior ($0.86\sigma$ from Planck~2018 $67.4 \pm 0.5$, \citealt{Planck2020}; $1.45\sigma$ from SH0ES $73.0 \pm 1.0$, \citealt{Riess2022}), and $H_0 = 54.4^{+9.1}_{-7.8}\,\mathrm{km\,s^{-1}\,Mpc^{-1}}$ ($\mu_{\gamma'} = 1.86 \pm 0.07$) under a flat $\mu_{\gamma'} \in [1.80, 2.20]$ prior. SDSS~J1335$+$0118 appears field-like inside $120''$ ($N_{120} = 47$) because it lies $\sim 18'$ along the massive Abell~1763--Abell~1770 supercluster filament ($z = 0.228$; \citealt{Oguri2004,Eigenbrod2006}). Excluding SDSS~J1335$+$0118 and the optical-dropout system PS~J2244$-$0550 shifts the DR10-only baseline to $65.2^{+9.5}_{-9.4}\,\mathrm{km\,s^{-1}\,Mpc^{-1}}$, measuring the sensitivity of the ensemble to degree-scale cosmic-web convergence outside a $120''$ aperture.
+
+\section{Operational Daily Rubin LSST Watchlist}\label{sec:watch}
+To capture Year-1 Rubin forced photometry as it arrives, we deployed an automated daily monitor (\texttt{gravlens-rubin watch-rubin}) over a 35-target master watchlist comprising all 22 blindly recovered published lenses and 13 follow-up dossiers. Each poll diffs live Fink LSST \texttt{diaSource} and forced-photometry counts against persisted state, selectively re-fits the 12-year \textit{Gaia}+Rubin GP only on systems that gained new epochs, and writes a Markdown digest routed through the low-tier \texttt{routine\_summary} model policy. Our initial live poll tracks 10 Rubin-active systems, led by DES~J0407$-$5006 (10 alerts, 51 forced-photometry epochs) and 8 live-active follow-up dossiers including Dossier~\#13 (DR4Gaia235612.354$-$053445.41, $z_{\mathrm{qsoc}} = 1.508$).
+
+\section{Conclusions}\label{sec:conclusions}
+Combining public \textit{Gaia} DR4 \texttt{GravLens} epoch photometry, Fink LSST alerts, DESI Legacy Survey DR10 imaging, and archival HST cutouts on a single laptop recovers 22 published Southern strongly lensed quasars blindly, delivers six first-ever cosmological time delays, identifies a new time-delay strong lens (DR4Gaia055735.500$-$295936.06 at $+82.2 \pm 4.6$\,d), and constrains $H_0 = 59.3^{+9.4}_{-8.3}\,\mathrm{km\,s^{-1}\,Mpc^{-1}}$ across 11 lenses (13 delays). Spectroscopic confirmation of Dossiers~\#8--\#13, execution of HST Snapshot Program~17308 on GraL~J0045$-$3937 and J0209$-$3841, and accumulating Year-1 Rubin $ugrizy$ forced photometry will tighten both individual delay errors and the hierarchical $H_0$ constraint without proprietary monitoring campaigns.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}

@@ -1,42 +1,20 @@
-# Confirming Strongly Lensed Quasars & Time Delays (`GravLens` DR4 + Rubin Alerts)
+# GravLens DR4 + Rubin LSST Strong-Lensing Time Delays & Hierarchical $H_0$
 
-A laptop-scale (<150 MB) astrophysics research pipeline combining **ESA Gaia DR4 `GravLens`** space-resolved quasar multiplets with **Vera C. Rubin Observatory** world-public `ugrizy` alerts, **JAX (`tinygp`)** multi-band Damped Random Walk (DRW) time-delay modeling, and **Google Gemini (`gemini-embedding-2` + `gemini-decision-1`)** multimodal cutout triage.
-
----
-
-## Scientific Gap & Motivation
-
-* **Gaia DR4 `GravLens` (`arXiv:2612.05683v1`, Dec 2026):** Clustered Gaia transit-level detections around 4.6 million quasars independently of the standard cross-match, confirming **63 high-confidence strong lenses (27 with time delays)** while leaving thousands of fainter/blended candidate multiplets unconfirmed near Gaia's photometric depth limit ($G \sim 20.7$).
-* **Rubin Observatory Live `ugrizy` Alerts (World-Public Prompt Products):** Reach ~3.5 magnitudes deeper ($r \sim 24.5$) in the Southern sky with 6-band variability, 12-month trailing forced photometry, 30×30 FITS Science/Template/Difference cutouts, and astrometric **difference-image centroid shifts** whenever individual lensed images flicker.
-* **Key Advantage over Blind Echo Searches:** Unlike `QUELLS` (`arXiv:2611.38153v1`), which searches blindly for delayed echoes in unresolved light curves, Gaia DR4 `GravLens` supplies the **exact space-resolved component positions, separation vector, flux ratios, and `HESIOD`/Wasserstein spectral diagnostics** up front. Combined with **Differential Chromatic Refraction (DCR)** checks (`arXiv:2611.07161v1`), we can separate true off-center lensed image flickering from single-quasar variability, host-galaxy subtraction artifacts, and atmospheric refraction shifts.
+A laptop-scale (`<45 MB` local data footprint) Python research pipeline that combines public **ESA Gaia DR4 `GravLens`** quasar multiplets, **Vera C. Rubin Observatory** live `ugrizy` alerts (via Fink LSST), **DESI Legacy Survey DR10** imaging, and archival **HST** cutouts to discover strongly lensed quasars, measure cosmological time delays, and infer the Hubble constant $H_0$.
 
 ---
 
-## Architecture & Pipeline Stages
+## Headline Results
 
-```text
-ESA Gaia DR4 TAP (gaiadr4.grav_lens_component / combination / redshift)
-        │  ADQL server-side multiplet & footprint filter (<50 MB Parquet)
-        ▼
-Rubin Public Alert Brokers (Fink LSST REST API  |  Pitt-Google BigQuery alerts_v11_1)
-        │  Cone search + 12-mo forced photometry + 30×30 FITS Science/Template/Diff stamps
-        ▼
-┌─────────────────────────────────┬──────────────────────────────────┐
-│  Astrometry & DCR Diagnostics   │   JAX + tinygp Multi-Band DRW    │
-│  • Gaia-to-Rubin centroid shift │   • Resolved pair & blended-echo │
-│  • PA alignment along A–B axis  │     GP time-delay likelihood     │
-│  • Parallactic DCR projection   │   • Microlensing nuisance drift  │
-│    (arXiv:2611.07161v1)         │   • ΔBIC vs. unlensed control    │
-└─────────────────────────────────┴──────────────────────────────────┘
-        │                                          │
-        └────────────────────┬─────────────────────┘
-                             ▼
-           Google Gemini Multimodal Stamp Triage
-           • Composite PNG triplet + Gaia DR4 component overlay
-           • gemini-embedding-2  → 768-d morphology clustering & similarity
-           • gemini-decision-1   → calibrated artifact vs. off-center flicker probabilities
-           • gemini-4-argon      → candidate vetting dossiers (optional)
-```
+* **22 Blind Published Strong-Lens Recoveries:** Across seven Southern-sky sweeps ($\delta \le +5^\circ$), zero-parallax/zero-proper-motion Gaia DR3 screening plus Legacy DR10 Tractor and `unWISE` forced photometry achieves **98.2% extragalactic purity** (`167` compact doubles; only `3` stellar contaminants) and recovers **22 published Southern strongly lensed quasars** blindly.
+* **6 First-Ever Cosmological Time Delays:** Coupled JAX (`tinygp`) multi-band Damped Random Walk (DRW) + Matérn-5/2 differential microlensing Gaussian process fits deliver first-ever time delays for **J0504-2446** ($\Delta t_{AB} = -40.8 \pm 2.0\text{ d}$, $\Delta\mathrm{BIC} = +53.9$), **PS J2244-0550** ($+34.9 \pm 5.1\text{ d}$, $+37.2$), **J0209-3841** ($+47.2 \pm 6.0\text{ d}$, $+29.6$), **GraL J0045-3937** ($+34.7 \pm 3.3\text{ d}$, $+24.3$), **J1206-2543** ($+95.9 \pm 5.3\text{ d}$, $+18.5$), and **Benchmark #42** ($-32.0 \pm 5.1\text{ d}$, $+10.4$).
+* **13 Unconfirmed Southern Follow-Up Dossiers (`docs/FOLLOWUP_DOSSIERS.md`):** Led by **DR4Gaia055735.500-295936.06** (`2903331715240526592`; $\theta_{AB} = 0.80''$, $z_{\mathrm{qsoc}} = 1.661$, `+13.4σ` red lensing-galaxy residual, and blind delay $\Delta t_{AB} = +82.2 \pm 4.6\text{ d}$, $\Delta\mathrm{BIC} = +19.1$).
+* **Four-Image Quad Modeling (`2M1134-2103`):** Simultaneous 4-image GP conditioning yields $\Delta\mathrm{BIC} = +113.2$ ($\Delta t_{AC} = -3.1 \pm 1.5\text{ d}$, $\Delta t_{AB} = +19.4 \pm 1.8\text{ d}$, $\Delta t_{AD} = +44.1 \pm 2.2\text{ d}$), matching the arrival order predicted by our `SIE/EPL + Shear` model (`0.21 mas` RMS) and directly recovering its massive foreground galaxy group in DR10 (`N120 = 105`, $\hat{\kappa}_{\mathrm{ext}} = +0.241 \pm 0.106$).
+* **11-Lens (13-Delay) Hierarchical $H_0$ Constraint:** Combining 33 DR10 $120''$ environment sightlines (`20,750` Tractor sources), calibrated red-sequence deflector photo-$z_d$, and an `+83.7σ` public HST `WFC3/IR F160W` deflector detection in `PS J2244-0550` yields:
+  $$H_0 = 59.3^{+9.4}_{-8.3}\text{ km s}^{-1}\text{ Mpc}^{-1}, \qquad \mu_{\gamma'} = 1.97 \pm 0.06$$
+  under a SLACS slope prior (`0.86σ` from Planck 2018; `1.45σ` from SH0ES).
+
+Detailed experiment logs, candidate dossiers, and the LaTeX preprint draft live in [`docs/RESULTS.md`](docs/RESULTS.md), [`docs/FOLLOWUP_DOSSIERS.md`](docs/FOLLOWUP_DOSSIERS.md), and [`paper/main.tex`](paper/main.tex).
 
 ---
 
@@ -44,70 +22,65 @@ Rubin Public Alert Brokers (Fink LSST REST API  |  Pitt-Google BigQuery alerts_v
 
 ```text
 gravlens-rubin-td/
-├── AGENTS.md                   # Antigravity project rules & scientific conventions
-├── CITATION.cff                # Machine-readable software & literature citation
-├── LICENSE                     # MIT License
-├── pyproject.toml              # uv-managed Python 3.12 dependencies
-├── configs/pipeline.yaml       # Footprint, broker, DRW grid, and Gemini settings
+├── configs/
+│   ├── pipeline.yaml                     # Survey, DRW, Gemini, and model_router settings
+│   ├── time_delay_cosmology_manifest.csv # 17-lens cosmology & DR10 kappa_ext manifest (11 active)
+│   ├── southern_quads_manifest.csv       # 7 Southern quadruple lenses for N-image GP + SIE/EPL fits
+│   └── rubin_master_watchlist.csv        # 35-target live Rubin watchlist (22 lenses + 13 dossiers)
 ├── docs/
-│   ├── RESEARCH_PLAN.md        # 6-phase scientific methodology & validation protocol
-│   ├── RESULTS.md              # Experiment log, benchmark recovery & candidate tables
-│   └── ci-workflow-template.yml # GitHub Actions CI template (move to .github/workflows/ci.yml once workflow scope is enabled)
-├── scripts/
-│   └── pitt_google_xmatch.sql  # BigQuery SQL template for pitt-alert-broker.lsst.alerts_v11_1
+│   ├── RESEARCH_PLAN.md                  # Scientific methodology & validation protocol
+│   ├── RESULTS.md                        # Complete sweep logs (Sections 1-12)
+│   └── FOLLOWUP_DOSSIERS.md              # 13 unconfirmed Southern follow-up dossiers
+├── paper/
+│   ├── main.tex                          # ApJ/MNRAS-ready LaTeX manuscript
+│   ├── references.bib                    # BibTeX bibliography
+│   └── figures/                          # 6 publication figures
 ├── src/gravlens_rubin/
-│   ├── config.py               # Pydantic configuration loader
-│   ├── io_gaia.py              # ESA Gaia DR4 GravLens TAP client + multiplet builder
-│   ├── io_rubin.py             # Fink LSST REST API + Pitt-Google BigQuery client
-│   ├── astrometry.py           # Centroid-shift PA alignment & DCR (parallactic) diagnostics
-│   ├── drw_model.py            # JAX + tinygp multi-band DRW time-delay inference & simulator
-│   ├── stamps.py               # 30×30 FITS loader, dipole metrics & Gaia-overlaid triplet PNGs
-│   ├── gemini_triage.py        # gemini-embedding-2, gemini-decision-1 & gemini-4-argon client
-│   └── cli.py                  # Typer CLI (`gravlens-rubin`)
-└── tests/                      # Unit & integration tests (offline deterministic)
+│   ├── config.py / model_router.py       # YAML config + stage-aware Gemini tier routing
+│   ├── io_gaia.py / io_rubin.py / io_legacy.py # Gaia DR4 TAP, Fink LSST, and Legacy DR10 clients
+│   ├── astrometry.py / stamps.py         # Centroid-axis alignment, DCR checks, 30x30 FITS cutouts
+│   ├── drw_model.py                      # JAX + tinygp 2-image and N-image DRW + Matérn-5/2 GP
+│   ├── lens_mass.py / lens_photoz.py     # Analytical SIE/EPL + shear Fermat solver & DR10 photo-z
+│   ├── lens_environment.py / cosmology.py # DR10 120'' kappa_ext & hierarchical (H0, mu_gamma')
+│   ├── gemini_triage.py / rubin_watch.py # Multimodal cutout triage & incremental Rubin monitor
+│   └── cli.py                            # Typer CLI (`gravlens-rubin`)
+└── tests/                                # 34 offline deterministic unit & integration tests
 ```
 
 ---
 
-## Quickstart
+## Quickstart & Key Commands
 
-### 1. Install Environment (`uv`)
+Install the Python 3.12 environment with `uv`:
+
 ```powershell
-cd C:\Users\theda\.gemini\antigravity\scratch\gravlens-rubin-td
 uv sync --extra dev
-```
-*(Add `--extra bigquery` if you want to run queries directly against Pitt-Google BigQuery.)*
-
-### 2. Configure Credentials (Optional for Offline Smoke Test)
-Copy `.env.example` to `.env` and set `GEMINI_API_KEY` (from [Google AI Studio](https://aistudio.google.com/apikey)) to enable live `gemini-embedding-2` and `gemini-decision-1` calls:
-```powershell
-Copy-Item .env.example .env
+uv run pytest -v
 ```
 
-### 3. Run the Offline End-to-End Smoke Test
-Generates a realistic synthetic Gaia DR4 multiplet, multi-band Rubin `ugrizy` light curves with an injected $\Delta t = 35\text{ d}$ delay, and synthetic 30×30 FITS Science/Template/Difference cutouts—then runs astrometry/DCR checks, JAX `tinygp` DRW time-delay recovery, composite stamp rendering, and (dry-run or live) Gemini triage:
+Common CLI workflows:
+
 ```powershell
+# Inspect stage-to-tier Gemini model routing (keeps routine steps on low/specialized tiers)
+uv run gravlens-rubin show-model-routes
+
+# Run the offline end-to-end synthetic smoke test
 uv run gravlens-rubin smoke-test
+
+# Poll Fink LSST across the 35-target master watchlist and selectively re-fit updated lenses
+uv run gravlens-rubin watch-rubin
+
+# Run 11-lens (13-delay) EPL + shear + DR10 kappa_ext hierarchical H0 inference
+uv run gravlens-rubin infer-h0-hierarchy
 ```
 
-### 4. Run Live Survey Pipeline Steps
-```powershell
-# 1. Fetch Southern Gaia DR4 GravLens candidate multiplets from ESA TAP
-uv run gravlens-rubin fetch-gaia --limit 2000
-
-# 2. Cross-match against world-public Rubin alerts via Fink LSST API (and download FITS stamps)
-uv run gravlens-rubin match-rubin --max-targets 50 --download-stamps
-
-# 3. Fit multi-band DRW time delays locally in JAX (tinygp)
-uv run gravlens-rubin fit-delays
-
-# 4. Embed & triage 30x30 Rubin difference stamps with gemini-embedding-2 + gemini-decision-1
-uv run gravlens-rubin triage-stamps
-```
+Set `GEMINI_API_KEY` in `.env` (from [Google AI Studio](https://aistudio.google.com/apikey)) only if you want live `gemini-embedding-2`, `gemini-decision-1`, or `model_router` digest calls; all core astronomy, GP fitting, lens modeling, and cosmology commands run offline or against world-public survey APIs without an API key.
 
 ---
 
 ## Key References
+
 * **Gaia DR4 `GravLens`:** Galluccio, L., Delchambre, L., et al. (2026), *Gaia Data Release 4: A catalogue of sources around quasars to search for strongly lensed quasars*, https://arxiv.org/abs/2612.05683v1
 * **Rubin LSST DCR:** Temple, M. J. & Lister, P. N. (2026), *Detection of Differential Chromatic Refraction with LSST Camera data*, https://arxiv.org/abs/2611.07161v1
-* **Unresolved DRW Echo Calibration:** Laguna-Miralles, J., Belokurov, V., Cranmer, M., Price, J., & Koposov, S. E. (2026), *QUELLS: Detecting Strong-Lensing Echoes in Unresolved Quasar Light Curves*, https://arxiv.org/abs/2611.38153v1
+* **Unresolved DRW Echoes:** Laguna-Miralles, J., Belokurov, V., Cranmer, M., Price, J., & Koposov, S. E. (2026), *QUELLS: Detecting Strong-Lensing Echoes in Unresolved Quasar Light Curves*, https://arxiv.org/abs/2611.38153v1
+* **Hierarchical Time-Delay Cosmography:** Birrer, S., et al. (2020), *TDCOSMO IV*, A&A 643, A165; Tessore, N. & Metcalf, R. B. (2015), A&A 580, A79
