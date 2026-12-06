@@ -936,7 +936,18 @@ def render_h0_hierarchy_summary_panel(
     ax_2d.legend(loc="upper left", fontsize=7.4)
 
     # Panel D: Individual Lens H0 Posteriors vs Combined Hierarchical Posterior
-    indiv_colors = ["#264653", "#e76f51", "#2a9d8f", "#6a4c93", "#f4a261", "#1982c4", "#8ac926", "#ff595e"]
+    indiv_colors = [
+        "#264653",
+        "#e76f51",
+        "#2a9d8f",
+        "#6a4c93",
+        "#f4a261",
+        "#1982c4",
+        "#8ac926",
+        "#ff595e",
+        "#b56576",
+        "#355070",
+    ]
     active_idx = 0
     for sp in hier_res.lens_posteriors:
         if not sp.in_h0_hierarchy or sp.n_delays == 0:

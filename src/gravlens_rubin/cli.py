@@ -2271,7 +2271,7 @@ def infer_h0_hierarchy(
             image_labels=labels,
             image_x_arcsec=x_obs,
             image_y_arcsec=y_obs,
-            image_fluxes=ordered["g_flux"].to_numpy(dtype=float),
+            image_fluxes=(ordered["g_flux"].to_numpy(dtype=float) if len(labels) >= 3 else None),
             lens_pos_prior_arcsec=lens_prior,
             lens_pos_sigma_arcsec=float(row.lens_pos_sigma_arcsec),
             z_lens=float(row.z_lens),
