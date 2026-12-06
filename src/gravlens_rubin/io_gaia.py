@@ -254,6 +254,40 @@ FROM gaiadr4.grav_lens_component AS c
 WHERE {where_sql}"""
 
 
+def build_compact_double_count_adql(
+    *,
+    dec_max_deg: float = 5.0,
+    g_mag_min: float = 16.2,
+    g_mag_max: float = 20.50,
+    min_n_obs: int = 28,
+    component_id: int | None = 2,
+    require_is_quasar: bool = False,
+    min_g_mag_std: float | None = None,
+    min_hesiod_score: float | None = None,
+) -> str:
+    """Build matching COUNT(*) completeness audit query for build_compact_double_gravlens_adql."""
+    clauses = [
+        "c.n_components = 2",
+        "c.flag = 0",
+        "c.component_flag = 0",
+        f"c.dec <= {float(dec_max_deg):.4f}",
+        f"c.g_mag BETWEEN {float(g_mag_min):.2f} AND {float(g_mag_max):.2f}",
+        f"c.n_obs >= {int(min_n_obs)}",
+    ]
+    if component_id is not None:
+        clauses.append(f"c.component_id = {int(component_id)}")
+    if require_is_quasar:
+        clauses.append("c.is_quasar = 'true'")
+    if min_g_mag_std is not None:
+        clauses.append(f"c.g_mag_std >= {float(min_g_mag_std):.4f}")
+    if min_hesiod_score is not None:
+        clauses.append(f"c.hesiod_score_mean >= {float(min_hesiod_score):.4f}")
+    where_sql = "\n  AND ".join(clauses)
+    return f"""SELECT COUNT(*) AS n_total
+FROM gaiadr4.grav_lens_component AS c
+WHERE {where_sql}"""
+
+
 def build_single_quasar_control_adql(
     cfg: GaiaConfig,
     *,

@@ -253,19 +253,135 @@ def _build_design_matrix(
     return np.column_stack(cols)
 
 
+def _flux_to_mag_space(flux: np.ndarray, flux_err: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Convert positive linear fluxes into relative magnitudes m = -2.5 log10(F) and propagated errors.
+
+    In magnitude (log-flux) space, multiplicative macro-magnification becomes an additive constant
+    absorbed by the GLS mean, multiplicative stellar microlensing becomes an additive smooth GP,
+    and the intrinsic quasar DRW process is log-normal in flux.
+    """
+    f_pos = np.maximum(np.asarray(flux, dtype=np.float64), 1e-12)
+    f_err = np.maximum(np.asarray(flux_err, dtype=np.float64), 1e-12)
+    mag = -2.5 * np.log10(f_pos)
+    mag_err = (2.5 / np.log(10.0)) * (f_err / f_pos)
+    return mag, mag_err
+
+
 def _gls_profiled_log_likelihood(gp: GaussianProcess, y: jax.Array, design: jax.Array) -> jax.Array:
-    """Evaluate exact GP log-likelihood with linear mean parameters profiled out via GLS."""
+    """Evaluate exact REML GP marginal log-likelihood integrating out flat-prior linear mean parameters.
+
+    Includes the Restricted Maximum Likelihood (REML) Laplace determinant `-0.5 * log|Phi^T K^-1 Phi|`
+    (Harville 1974; Luger et al. 2017) so variance and microlensing hyperparameters are not biased by
+    the degrees of freedom absorbed by linear nuisance basis functions.
+    """
     # tinygp's solver.solve_triangular solves L^{-1} X where K = L L^T
     k_inv_phi = gp.solver.solve_triangular(design)
     k_inv_y = gp.solver.solve_triangular(y[:, None])[:, 0]
 
     # Normal equations in whitened space: (Phi^T K^-1 Phi) beta = Phi^T K^-1 y
-    gram = k_inv_phi.T @ k_inv_phi + 1e-10 * jnp.eye(design.shape[1])
+    p_dim = design.shape[1]
+    gram = k_inv_phi.T @ k_inv_phi + 1e-10 * jnp.eye(p_dim)
     rhs = k_inv_phi.T @ k_inv_y
     beta_hat = jnp.linalg.solve(gram, rhs)
 
     resid = y - design @ beta_hat
-    return gp.log_probability(resid)
+    _, logdet_gram = jnp.linalg.slogdet(gram)
+    return gp.log_probability(resid) - 0.5 * logdet_gram + 0.5 * p_dim * jnp.log(2.0 * jnp.pi)
+
+
+def _profile_delay_uncertainty_1d(
+    log_like_fn,
+    best_params: np.ndarray,
+    best_delay: float,
+    bounds: list[tuple[float, float]],
+    delay_min_days: float,
+    delay_max_days: float,
+    cond_err: float,
+    ll_peak: float,
+) -> float:
+    """Compute local profile-likelihood 1-sigma delay uncertainty by re-optimizing nuisance parameters.
+
+    Evaluates a focused 11-point window around `best_delay`, re-optimizing the GP hyperparameters
+    at each fixed delay via warm-started L-BFGS-B, and returns `max(cond_err, profile_err)` so
+    correlations between delay and (tau, sigma_micro, tau_micro) are always propagated.
+    """
+    step_base = float(np.clip(cond_err if np.isfinite(cond_err) and cond_err > 0 else 4.0, 1.5, 25.0))
+    offsets = np.array([-3.0, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0], dtype=np.float64)
+    d_pts = np.unique(np.clip(best_delay + offsets * step_base, delay_min_days, delay_max_days))
+    if len(d_pts) < 3:
+        return cond_err
+
+    vg_nuis = jax.jit(jax.value_and_grad(lambda p, d: -log_like_fn(p, d)))
+    prof_vals = np.empty(len(d_pts), dtype=np.float64)
+    for idx, d_val in enumerate(d_pts):
+        if abs(d_val - best_delay) < 1e-6:
+            prof_vals[idx] = ll_peak
+            continue
+        d_jnp = jnp.asarray(float(d_val))
+
+        def _obj_nuis(p: np.ndarray) -> tuple[float, np.ndarray]:
+            v, g = vg_nuis(jnp.asarray(p), d_jnp)
+            return float(v), np.asarray(g, dtype=np.float64)
+
+        res_p = optimize.minimize(
+            _obj_nuis,
+            best_params,
+            method="L-BFGS-B",
+            jac=True,
+            bounds=bounds,
+            options={"maxiter": 60},
+        )
+        prof_vals[idx] = -float(res_p.fun)
+
+    prof_err = _estimate_curvature_uncertainty(d_pts, prof_vals, best_delay)
+    if np.isfinite(prof_err) and np.isfinite(cond_err):
+        return float(max(cond_err, prof_err))
+    return float(prof_err) if np.isfinite(prof_err) else cond_err
+
+
+def _estimate_joint_delay_covariance(
+    vg_coupled,
+    best_theta: np.ndarray,
+    n_delays: int,
+    cond_errs: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Estimate full (n_delays, n_delays) marginal delay covariance from the joint Hessian at best_theta.
+
+    Uses central finite differences of the JIT-compiled negative log-likelihood gradient to build the
+    exact full parameter Hessian H = -d^2 ln L / dtheta^2, then extracts the marginal delay block
+    Sigma_dt = (H^{-1})_{dt, dt}. Falls back safely to diag(cond_errs^2) if H is ill-conditioned.
+    """
+    n_dim = len(best_theta)
+    hess = np.zeros((n_dim, n_dim), dtype=np.float64)
+    n_nuis = n_dim - n_delays
+    for k in range(n_dim):
+        eps = 1e-3 if k < n_nuis else 0.25
+        tp = best_theta.copy()
+        tm = best_theta.copy()
+        tp[k] += eps
+        tm[k] -= eps
+        _, gp = vg_coupled(jnp.asarray(tp))
+        _, gm = vg_coupled(jnp.asarray(tm))
+        hess[:, k] = (np.asarray(gp, dtype=np.float64) - np.asarray(gm, dtype=np.float64)) / (2.0 * eps)
+
+    hess = 0.5 * (hess + hess.T)
+    try:
+        eigvals, eigvecs = np.linalg.eigh(hess)
+        eigvals_clipped = np.maximum(eigvals, 1e-5)
+        cov_full = (eigvecs * (1.0 / eigvals_clipped)) @ eigvecs.T
+        cov_dt = cov_full[-n_delays:, -n_delays:]
+        cov_dt = 0.5 * (cov_dt + cov_dt.T)
+        diag_std = np.sqrt(np.maximum(np.diag(cov_dt), 1e-6))
+        scale = np.maximum(cond_errs / np.maximum(diag_std, 1e-6), 1.0)
+        if np.any(scale > 1.0):
+            cov_dt = cov_dt * np.outer(scale, scale)
+            diag_std = np.sqrt(np.maximum(np.diag(cov_dt), 1e-6))
+        if np.all(np.isfinite(cov_dt)) and np.all(diag_std < 300.0):
+            return cov_dt, diag_std
+    except np.linalg.LinAlgError:
+        pass
+    cov_fallback = np.diag(np.maximum(cond_errs, 0.5) ** 2)
+    return cov_fallback, np.maximum(cond_errs, 0.5)
 
 
 def _estimate_curvature_uncertainty(
@@ -389,10 +505,13 @@ def fit_resolved_multiband_drw(
     tau_max_days: float = 2000.0,
     microlensing_poly_order: int = 1,
     initial_flux_ratio: float | None = None,
+    use_mag_space: bool = True,
 ) -> TimeDelayFitResult:
     """Fit a joint multi-band DRW time-delay model to resolved A & B component light curves.
 
     Required columns in `lc_df`: `mjd`, `flux`, `flux_err`, `band`, `component` ('A' or 'B').
+    When `use_mag_space=True` (default), transforms positive fluxes to relative magnitudes
+    `m = -2.5 log10(F)` so the DRW is log-normal in flux and microlensing is multiplicative.
     """
     required = {"mjd", "flux", "flux_err", "band", "component"}
     missing = required - set(lc_df.columns)
@@ -401,6 +520,8 @@ def fit_resolved_multiband_drw(
 
     df = lc_df.dropna(subset=["mjd", "flux", "flux_err", "band", "component"]).copy()
     df = df[df["component"].isin(["A", "B"])].sort_values("mjd").reset_index(drop=True)
+    if use_mag_space:
+        df = df[df["flux"] > 0.0].reset_index(drop=True)
     if len(df) < 8 or df["component"].nunique() < 2:
         raise ValueError("Need at least 8 total epochs spanning both components A and B.")
 
@@ -414,8 +535,12 @@ def fit_resolved_multiband_drw(
     t_scale = max(float(np.ptp(t_centered)) / 2.0, 1.0)
     t_norm = t_centered / t_scale
 
-    y_raw = df["flux"].to_numpy(dtype=np.float64)
-    y_err_raw = df["flux_err"].to_numpy(dtype=np.float64)
+    f_raw = df["flux"].to_numpy(dtype=np.float64)
+    f_err_raw = df["flux_err"].to_numpy(dtype=np.float64)
+    if use_mag_space:
+        y_raw, y_err_raw = _flux_to_mag_space(f_raw, f_err_raw)
+    else:
+        y_raw, y_err_raw = f_raw, f_err_raw
     comp_idx_np = (df["component"] == "B").to_numpy(dtype=np.int32)
     band_idx_np = df["band"].astype(str).map(band_to_idx).to_numpy(dtype=np.int32)
 
@@ -468,7 +593,10 @@ def fit_resolved_multiband_drw(
         return _gls_profiled_log_likelihood(gp, y, design)
 
     # Fit null (uncoupled A & B) model first to initialize DRW hyperparameters cleanly
-    r0 = float(initial_flux_ratio) if (initial_flux_ratio is not None and initial_flux_ratio > 0) else 0.7
+    if use_mag_space:
+        r0 = 1.0
+    else:
+        r0 = float(initial_flux_ratio) if (initial_flux_ratio is not None and initial_flux_ratio > 0) else 0.7
     p0 = np.concatenate(
         [
             [np.log(120.0), np.log(r0), np.log(0.02)],
@@ -527,10 +655,20 @@ def fit_resolved_multiband_drw(
     best_delay = float(best_res.x[-1])
     ll_lensed = -float(best_res.fun)
 
-    # Re-evaluate clean profile curve at the best-fit DRW hyperparameters
+    # Re-evaluate clean profile curve at the best-fit DRW hyperparameters + local profile re-opt error
     scan_best = jax.jit(jax.vmap(lambda d: log_like_coupled(jnp.asarray(best_params), d)))
     profile_ll_best = np.asarray(scan_best(jnp.asarray(delay_grid)), dtype=np.float64)
-    delay_err = _estimate_curvature_uncertainty(delay_grid, profile_ll_best, best_delay)
+    cond_err = _estimate_curvature_uncertainty(delay_grid, profile_ll_best, best_delay)
+    delay_err = _profile_delay_uncertainty_1d(
+        log_like_coupled,
+        best_params,
+        best_delay,
+        bounds,
+        delay_min_days,
+        delay_max_days,
+        cond_err,
+        ll_lensed,
+    )
 
     # Lensed model adds 1 nonlinear degree of freedom (delta_t) relative to uncoupled H0
     delta_ll = ll_lensed - ll_null
@@ -576,14 +714,17 @@ def fit_microlensed_multiband_drw(
     tau_max_days: float = 2500.0,
     tau_micro_min_days: float = 220.0,
     tau_micro_max_days: float = 3000.0,
-    microlensing_poly_order: int = 0,
+    microlensing_poly_order: int = 1,
     initial_flux_ratio: float | None = None,
+    use_mag_space: bool = True,
 ) -> TimeDelayFitResult:
-    """Fit a joint multi-band DRW + smooth Matérn-3/2 stochastic microlensing GP across surveys.
+    """Fit a joint multi-band DRW + smooth Matérn-5/2 stochastic microlensing GP across surveys.
 
     Designed for long multi-survey baselines (e.g. 12-year Gaia DR4 G + Vera C. Rubin ugrizy)
     where slow stellar microlensing caustics modulate Component B while fast intrinsic AGN
     variations correlate across A and B at cosmological lag `delay_days`.
+    Uses `microlensing_poly_order=1` by default so M1_STATIC_DRW is strictly nested inside
+    M2_MICROLENSED at sigma_micro -> 0 (delta_k = 2).
     """
     required = {"mjd", "flux", "flux_err", "band", "component"}
     missing = required - set(lc_df.columns)
@@ -592,6 +733,8 @@ def fit_microlensed_multiband_drw(
 
     df = lc_df.dropna(subset=["mjd", "flux", "flux_err", "band", "component"]).copy()
     df = df[df["component"].isin(["A", "B"])].sort_values("mjd").reset_index(drop=True)
+    if use_mag_space:
+        df = df[df["flux"] > 0.0].reset_index(drop=True)
     if len(df) < 8 or df["component"].nunique() < 2:
         raise ValueError("Need at least 8 total epochs spanning both components A and B.")
 
@@ -605,8 +748,12 @@ def fit_microlensed_multiband_drw(
     t_scale = max(float(np.ptp(t_centered)) / 2.0, 1.0)
     t_norm = t_centered / t_scale
 
-    y_raw = df["flux"].to_numpy(dtype=np.float64)
-    y_err_raw = df["flux_err"].to_numpy(dtype=np.float64)
+    f_raw = df["flux"].to_numpy(dtype=np.float64)
+    f_err_raw = df["flux_err"].to_numpy(dtype=np.float64)
+    if use_mag_space:
+        y_raw, y_err_raw = _flux_to_mag_space(f_raw, f_err_raw)
+    else:
+        y_raw, y_err_raw = f_raw, f_err_raw
     comp_idx_np = (df["component"] == "B").to_numpy(dtype=np.int32)
     band_idx_np = df["band"].astype(str).map(band_to_idx).to_numpy(dtype=np.int32)
 
@@ -667,7 +814,10 @@ def fit_microlensed_multiband_drw(
         gp = GaussianProcess(kernel, X, diag=yerr2 + jitter**2)
         return _gls_profiled_log_likelihood(gp, y, design)
 
-    r0 = float(np.clip(initial_flux_ratio if (initial_flux_ratio and initial_flux_ratio > 0) else 0.75, 0.1, 3.0))
+    if use_mag_space:
+        r0 = 1.0
+    else:
+        r0 = float(np.clip(initial_flux_ratio if (initial_flux_ratio and initial_flux_ratio > 0) else 0.75, 0.1, 3.0))
     bounds = [
         (np.log(tau_min_days), np.log(tau_max_days)),
         (np.log(0.05), np.log(5.0)),
@@ -759,7 +909,17 @@ def fit_microlensed_multiband_drw(
 
     scan_best = jax.jit(jax.vmap(lambda d: log_like_coupled(jnp.asarray(best_params), d)))
     profile_ll_best = np.asarray(scan_best(jnp.asarray(delay_grid)), dtype=np.float64)
-    delay_err = _estimate_curvature_uncertainty(delay_grid, profile_ll_best, best_delay)
+    cond_err = _estimate_curvature_uncertainty(delay_grid, profile_ll_best, best_delay)
+    delay_err = _profile_delay_uncertainty_1d(
+        log_like_coupled,
+        best_params,
+        best_delay,
+        bounds,
+        delay_min_days,
+        delay_max_days,
+        cond_err,
+        ll_lensed,
+    )
 
     # Matched-marginal coupling test: H1_Mat52 vs H0_Mat52 differs by 1 parameter (delay)
     delta_ll = ll_lensed - ll_null
@@ -808,7 +968,7 @@ def predict_microlensing_component(
     target_band: str = "G",
     t_eval: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute exact GP posterior conditional expectation of the smooth Matérn-3/2 microlensing curve on B.
+    """Compute exact GP posterior conditional expectation of the smooth Matérn-5/2 microlensing curve on B.
 
     Returns `(t_grid, micro_mean_flux, micro_std_flux)` in the physical flux units of `target_band`
     at Component B's unshifted observation times (or `t_eval` if provided).
@@ -1227,6 +1387,7 @@ class MultiImageQuadFitResult:
     delay_grid: np.ndarray
     conditional_profile_ll: dict[str, np.ndarray]
     is_interior_optimum: bool
+    delay_cov_days2: np.ndarray | None = None
 
 
 def _build_multi_image_design_matrix(
@@ -1311,6 +1472,7 @@ def fit_multi_image_quad_drw(
     tau_micro_max_days: float = 3000.0,
     initial_flux_ratios: dict[str, float] | None = None,
     min_epochs_per_image: int = 6,
+    use_mag_space: bool = True,
 ) -> MultiImageQuadFitResult:
     """Simultaneously fit 3- or 4-image (A, B, C, [D]) lensed light curves with DRW + Matérn-5/2 microlensing.
 
@@ -1330,6 +1492,8 @@ def fit_multi_image_quad_drw(
         raise ValueError(f"lc_df missing required columns: {sorted(missing)}")
 
     df = lc_df.dropna(subset=["mjd", "flux", "flux_err", "band", "component"]).copy()
+    if use_mag_space:
+        df = df[df["flux"] > 0.0].copy()
     df["component"] = df["component"].astype(str).str.strip()
     counts = df["component"].value_counts()
     valid_labels = sorted([lbl for lbl, cnt in counts.items() if int(cnt) >= min_epochs_per_image])
@@ -1353,8 +1517,12 @@ def fit_multi_image_quad_drw(
     comp_np = df["component"].map(comp_to_idx).to_numpy(dtype=np.int32)
     band_np = df["band"].astype(str).map(band_to_idx).to_numpy(dtype=np.int32)
 
-    y_raw = df["flux"].to_numpy(dtype=np.float64)
-    y_err_raw = df["flux_err"].to_numpy(dtype=np.float64)
+    f_raw = df["flux"].to_numpy(dtype=np.float64)
+    f_err_raw = df["flux_err"].to_numpy(dtype=np.float64)
+    if use_mag_space:
+        y_raw, y_err_raw = _flux_to_mag_space(f_raw, f_err_raw)
+    else:
+        y_raw, y_err_raw = f_raw, f_err_raw
     band_scales = _compute_multi_image_band_scales(y_raw, y_err_raw, comp_np, band_np, n_comps, n_bands)
     row_scales = band_scales[band_np]
     y_norm_np = y_raw / row_scales
@@ -1362,7 +1530,9 @@ def fit_multi_image_quad_drw(
 
     init_ratios: list[float] = []
     for lbl in valid_labels[1:]:
-        if initial_flux_ratios and lbl in initial_flux_ratios and np.isfinite(initial_flux_ratios[lbl]):
+        if use_mag_space:
+            init_ratios.append(1.0)
+        elif initial_flux_ratios and lbl in initial_flux_ratios and np.isfinite(initial_flux_ratios[lbl]):
             init_ratios.append(float(np.clip(initial_flux_ratios[lbl], 0.08, 4.0)))
         else:
             fa = df.loc[df["component"] == "A", "flux"].median()
@@ -1446,8 +1616,13 @@ def fit_multi_image_quad_drw(
             return _gls_profiled_log_likelihood(gp, y_full, design_full)
 
         vg_null = jax.jit(jax.value_and_grad(lambda u: -ll_null_fn(u)))
+
+        def _obj_null(u: np.ndarray) -> tuple[float, np.ndarray]:
+            val, grad = vg_null(jnp.asarray(u))
+            return float(val), np.asarray(grad, dtype=np.float64)
+
         res_null = optimize.minimize(
-            lambda u: (float(vg_null(jnp.asarray(u))[0]), np.asarray(vg_null(jnp.asarray(u))[1], dtype=np.float64)),
+            _obj_null,
             p0,
             method="L-BFGS-B",
             jac=True,
@@ -1559,9 +1734,9 @@ def fit_multi_image_quad_drw(
         u_best = best_theta[:-n_delays]
         d_best = best_theta[-n_delays:]
 
-        # Conditional 1D profile logL for each image X holding other delays & u_best fixed
+        # Conditional 1D profile logL for each image X + joint Hessian marginal covariance
         cond_profiles: dict[str, np.ndarray] = {}
-        d_errs: dict[str, float] = {}
+        cond_errs_arr = np.zeros(n_delays, dtype=np.float64)
         for j_idx, lbl in enumerate(valid_labels[1:]):
             def _eval_slice(dt_val: jax.Array, j_fixed: int = j_idx) -> jax.Array:
                 d_mod = jnp.asarray(d_best).at[j_fixed].set(dt_val)
@@ -1569,7 +1744,14 @@ def fit_multi_image_quad_drw(
 
             prof_j = np.asarray(jax.jit(jax.vmap(_eval_slice))(jnp.asarray(delay_grid)), dtype=np.float64)
             cond_profiles[f"A{lbl}"] = prof_j - ll_null_val
-            d_errs[f"A{lbl}"] = _estimate_curvature_uncertainty(delay_grid, prof_j, float(d_best[j_idx]))
+            cond_errs_arr[j_idx] = _estimate_curvature_uncertainty(delay_grid, prof_j, float(d_best[j_idx]))
+
+        delay_cov_mat, marginal_errs = _estimate_joint_delay_covariance(
+            vg_coupled, best_theta, n_delays, cond_errs_arr
+        )
+        d_errs: dict[str, float] = {
+            f"A{lbl}": float(marginal_errs[j_idx]) for j_idx, lbl in enumerate(valid_labels[1:])
+        }
 
         delta_ll = best_ll - ll_null_val
         # Coupled H1 adds exactly (N_img - 1) delay parameters relative to uncoupled H0!
@@ -1585,6 +1767,7 @@ def fit_multi_image_quad_drw(
             "u_best": u_best,
             "d_best": d_best,
             "d_errs": d_errs,
+            "delay_cov": delay_cov_mat,
             "cond_profiles": cond_profiles,
             "ll_lensed": best_ll,
             "ll_null": ll_null_val,
@@ -1634,6 +1817,7 @@ def fit_multi_image_quad_drw(
         delay_grid=delay_grid,
         conditional_profile_ll=dict(chosen["cond_profiles"]),
         is_interior_optimum=bool(chosen["is_interior"]),
+        delay_cov_days2=np.asarray(chosen["delay_cov"], dtype=np.float64),
     )
 
 

@@ -193,7 +193,27 @@ def measure_inter_image_residual_snr(
     if len(ap_vals) == 0:
         inter_snr = float("nan")
     else:
-        inter_snr = float(np.sum(ap_vals - sky_med) / (sky_sigma * np.sqrt(len(ap_vals))))
+        flux_ap = float(np.sum(ap_vals - sky_med))
+        # Empirical empty-aperture variance in outer sky annulus captures correlated coadd pixel noise
+        empty_sums: list[float] = []
+        r_ring_pix = max(4.2 / pixscale_arcsec, 12.0)
+        ap_rad_pix = max(aperture_arcsec / pixscale_arcsec, 1.5)
+        for ang in np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False):
+            ex = cx + r_ring_pix * np.cos(ang)
+            ey = cy + r_ring_pix * np.sin(ang)
+            if ap_rad_pix < ex < nx - ap_rad_pix and ap_rad_pix < ey < ny - ap_rad_pix:
+                em = (np.hypot(xx - ex, yy - ey) <= ap_rad_pix) & np.isfinite(red_stack)
+                if int(np.sum(em)) >= max(int(0.5 * len(ap_vals)), 3):
+                    empty_sums.append(float(np.sum(red_stack[em] - sky_med)))
+        if len(empty_sums) >= 6:
+            med_e = float(np.median(empty_sums))
+            emp_sigma = float(1.4826 * np.median(np.abs(np.asarray(empty_sums) - med_e)))
+            ap_sigma = max(emp_sigma, sky_sigma * float(np.sqrt(len(ap_vals))))
+        else:
+            ap_sigma = sky_sigma * float(np.sqrt(len(ap_vals)))
+        # Include 3% systematic PSF-residual floor so bright residuals cannot inflate SNR unboundedly
+        tot_sigma = float(np.hypot(ap_sigma, 0.03 * abs(flux_ap)))
+        inter_snr = float(flux_ap / max(tot_sigma, 1e-12))
 
     inner_vals = red_stack[(r_center_arcsec <= 2.2) & np.isfinite(red_stack)]
     peak_snr = float(np.max(inner_vals - sky_med) / sky_sigma) if len(inner_vals) else float("nan")

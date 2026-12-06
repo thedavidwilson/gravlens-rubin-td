@@ -441,7 +441,7 @@ Combining Gaia DR3 zero-parallax/zero-PM verification, Legacy DR10 Tractor + `un
 
 ## 10. Joint $N$-Image (`A + B + C + D`) Quad GP Fitter & `SIE + External Shear` Fermat Lens Models
 
-In pairwise 2-image GP fits (`Sections 8–9`), analyzing only the two brightest images of a quadruple lens discards half of the independent transit epochs and leaves two of the three independent cosmological time delays ($\Delta t_{AC}, \Delta t_{AD}$) unmeasured. Furthermore, without a macroscopic gravitational lens mass model, measured GP delays cannot be tested against Fermat arrival-time parities (`MINIMUM` vs. `SADDLE`) or translated into time-delay distance $D_{\Delta t}$ and Hubble constant $H_0$ constraints.
+In pairwise 2-image GP fits (`Sections 8–9`), analyzing only the two brightest images of a quadruple lens discards half of the independent transit epochs and leaves two of the three independent cosmological time delays ($\Delta t_{AC}, \Delta t_{AD}$) unmeasured. Without a macroscopic gravitational lens mass model, measured GP delays also cannot be tested against Fermat arrival-time parities (`MINIMUM` vs. `SADDLE`) or translated into time-delay distance $D_{\Delta t}$ and Hubble constant $H_0$ constraints.
 
 We built two coupled modules and exposed them via `gravlens-rubin fit-quad-systems`:
 
@@ -633,6 +633,20 @@ Downloading public HST `WFC3/IR F160W` and `ACS/WFC F814W` cutouts for the remai
 
 * **Direct Validation of Light-Traces-Mass:** Independent 4-image astrometric mass modeling recovers the exact HST deflector light position angle to within **`1.0°` in `DES J0405-3308`** (`50.0°` vs. `51.0°`, with full Einstein ring visible in PSF subtraction) and **`0.8°` in `SDSS J0924+0219`** (`119.0°` vs. `119.8°`), directly supporting the light-traces-mass prior applied to our 2-image doubles.
 * **Confirmation of Audit Classifications:** All five quads exhibit sub-5-day geometric delays (`0.1–4.3 d` at $H_0 = 70$), explaining why sparse `~30–60 d` Gaia DR4 cadence cannot measure their time delays directly and why dense Rubin Year-1 `ugrizy` monitoring is required to promote them into the active $H_0$ hierarchy.
+
+---
+
+## 14. Peer-Review Remediation (`v1.1.0`): Magnitude-Space REML GP, Dynamic Parity, Calibrated SNRs, & Two-Tier $H_0$
+
+Following an independent 15-finding (`G01`–`G15`) methodological audit, we upgraded the core inference modules (`lens_mass.py`, `cosmology.py`, `drw_model.py`, `lens_environment.py`, `io_legacy.py`, `hst_astrometry.py`) and re-ran all cached light curves, HST deflector fits, and hierarchical $H_0$ posteriors:
+
+1. **Dynamic 2-Image Parity (`G01`) & Regularization Decoupling (`G02`):** Assigning outer-minimum vs. inner-saddle parity from $(r_A, r_B)$ rather than brightness order fixed `J0504-2446` (moving it from `43.2` to $71.1^{+26.9}_{-30.0}\text{ km s}^{-1}\text{ Mpc}^{-1}$), while decoupling regularization penalties from the $\gamma'$ likelihood eliminated spurious slope bias on 2-image doubles.
+2. **Magnitude-Space REML GP, Local Profile Uncertainties, & Full Quad Covariance (`G03`, `G04`, `G07`):** Transforming resolved light curves to magnitude space ($m = -2.5\log_{10} F$), adding the exact REML determinant $-\frac{1}{2}\ln|\Phi^T K^{-1}\Phi|$, enforcing strict `M1`/`M2` nesting (`microlensing_poly_order=1`, $\Delta k = 2$), computing local profile-likelihood delay errors, and propagating the full $3\times 3$ `2M1134-2103` delay covariance ($\rho_{AB,AD} = +0.74$) synchronized `configs/time_delay_cosmology_manifest.csv` programmatically from cached light curves (`data/processed/remediated_double_gp_fits.parquet`, `data/processed/quad_delay_covariances.json`).
+3. **Version-Controlled HST Astrometry & Calibrated SNRs (`G05`, `G06`, `G09`):** `gravlens-rubin fit-hst-astrometry` (`src/gravlens_rubin/hst_astrometry.py`) enforces brightness-sorted $(r_A, r_B)$ and reports empirical empty-aperture + shot-noise + 3% PSF-residual calibrated SNRs (`+18.9` to `+32.9`) alongside AB magnitudes; `lens_environment.py` lowers `mag_z_min` to `12.0` and calibrates against Rusu et al. (2017) Millennium ray-tracing benchmarks.
+4. **Two-Tier Hierarchical $H_0$ Summary (`6` Clean Lenses Passing $|\Delta t|/\sigma_{\Delta t} \ge 3.0$):**
+   * **Tier 1 (Spectroscopic-$z_d$ Gold Tier, $N=2$: `DES J0407-5006` + `SDSS J1335+0118`):** $H_0 = 37.6^{+7.1}_{-6.2}\text{ km s}^{-1}\text{ Mpc}^{-1}$ ($\mu_{\gamma'} = 2.02 \pm 0.06$).
+   * **Tier 2 (Full Clean Sample, $N=6$, 8 delays):** $H_0 = 43.4^{+7.9}_{-8.3}\text{ km s}^{-1}\text{ Mpc}^{-1}$ ($\mu_{\gamma'} = 2.00 \pm 0.06$, `3.04σ` from Planck 2018, `3.73σ` from SH0ES; unchanged to `<0.1` $\text{km s}^{-1}\text{ Mpc}^{-1}$ under Planck $\Omega_m \sim \mathcal{N}(0.315, 0.007^2)$). Individually, `J0504-2446` ($71.1^{+26.9}_{-30.0}$), `J1206-2543` ($70.3^{+32.0}_{-24.7}$), and `2M1134-2103` ($88.2^{+27.6}_{-25.8}$) agree with concordance cosmology, whereas `SDSS J1335+0118` ($30.7^{+7.4}_{-5.9}$, from sparse 37-epoch Gaia delay $+82.1 \pm 9.0\text{ d}$ vs. COSMOGRAIL $56.0 \pm 5.9\text{ d}$) pulls the joint median low.
+   * **Verification (`G15`):** All `43/43` offline `pytest` tests pass.
 
 
 

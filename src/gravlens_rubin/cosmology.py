@@ -12,8 +12,10 @@ Combines:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import warnings
 
 import numpy as np
+from scipy.integrate import cumulative_trapezoid
 
 from gravlens_rubin.lens_mass import (
     build_epl_fermat_slope_curve,
@@ -48,6 +50,7 @@ class LensCosmologyInput:
     lens_q_light: float | None = None
     lens_pa_deg_eon: float | None = None
     quadrupole_sys_frac: float | None = None
+    delay_cov_days2: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -117,14 +120,36 @@ def _normalize_pdf_1d(x: np.ndarray, log_p: np.ndarray) -> np.ndarray:
     return p / norm if norm > 0 else np.ones_like(x) / float(np.ptp(x))
 
 
-def _quantiles_from_pdf(x: np.ndarray, pdf: np.ndarray, qs: tuple[float, float, float] = (0.16, 0.50, 0.84)) -> tuple[float, float, float]:
-    dx = np.gradient(x)
-    cdf = np.cumsum(pdf * dx)
-    if cdf[-1] <= 0:
+def _quantiles_from_pdf(
+    x: np.ndarray,
+    pdf: np.ndarray,
+    qs: tuple[float, float, float] = (0.16, 0.50, 0.84),
+) -> tuple[float, float, float]:
+    cdf = cumulative_trapezoid(pdf, x, initial=0.0)
+    if cdf[-1] <= 0.0 or not np.isfinite(cdf[-1]):
         return float("nan"), float("nan"), float("nan")
     cdf = cdf / cdf[-1]
     vals = np.interp(qs, cdf, x)
     return float(vals[0]), float(vals[1]), float(vals[2])
+
+
+def _warn_if_boundary_mass(x: np.ndarray, pdf: np.ndarray, label: str, *, threshold: float = 0.01) -> None:
+    """Warn if >threshold of the 1D posterior mass sits in the outermost 2% of the grid."""
+    cdf = cumulative_trapezoid(pdf, x, initial=0.0)
+    if cdf[-1] <= 0.0 or not np.isfinite(cdf[-1]):
+        return
+    cdf = cdf / cdf[-1]
+    span = float(x[-1] - x[0])
+    low_mass = float(np.interp(x[0] + 0.02 * span, x, cdf))
+    high_mass = float(1.0 - np.interp(x[-1] - 0.02 * span, x, cdf))
+    if low_mass > threshold or high_mass > threshold:
+        warnings.warn(
+            f"Posterior '{label}' has substantial boundary mass "
+            f"(low 2%: {100.0 * low_mass:.2f}%, high 2%: {100.0 * high_mass:.2f}%) "
+            f"on [{x[0]:.2f}, {x[-1]:.2f}]. Consider widening the grid.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
 
 
 def _sample_ddt70_quadrature(
@@ -134,15 +159,17 @@ def _sample_ddt70_quadrature(
     z_source_sigma: float,
     *,
     omega_m: float = 0.30,
+    omega_m_sigma: float = 0.0,
     n_gh: int = 7,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Build Gauss-Hermite nodes and normalized weights for D_{Delta t}(H_0=70) over (z_lens, z_source)."""
+    """Build Gauss-Hermite nodes and normalized weights for D_{Delta t}(H_0=70) over (z_lens, z_source, Omega_m)."""
     nodes_raw, weights_raw = np.polynomial.hermite.hermgauss(n_gh)
     std_nodes = np.sqrt(2.0) * nodes_raw
     std_weights = weights_raw / np.sqrt(np.pi)
 
     use_zd_quad = float(z_lens_sigma) >= 0.008
     use_zs_quad = float(z_source_sigma) >= 0.015
+    use_om_quad = float(omega_m_sigma) >= 1e-4
 
     zd_pts = (float(z_lens) + float(z_lens_sigma) * std_nodes) if use_zd_quad else np.array([float(z_lens)])
     zd_wts = std_weights if use_zd_quad else np.array([1.0])
@@ -150,14 +177,23 @@ def _sample_ddt70_quadrature(
     zs_pts = (float(z_source) + float(z_source_sigma) * std_nodes) if use_zs_quad else np.array([float(z_source)])
     zs_wts = std_weights if use_zs_quad else np.array([1.0])
 
+    if use_om_quad:
+        om_nodes, om_wts_raw = np.polynomial.hermite.hermgauss(5)
+        om_pts = np.clip(float(omega_m) + float(omega_m_sigma) * np.sqrt(2.0) * om_nodes, 0.15, 0.55)
+        om_wts = om_wts_raw / np.sqrt(np.pi)
+    else:
+        om_pts = np.array([float(omega_m)])
+        om_wts = np.array([1.0])
+
     ddt_list: list[float] = []
     wt_list: list[float] = []
     for zd_i, wz_d in zip(zd_pts, zd_wts, strict=True):
         zd_clip = float(np.clip(zd_i, 0.02, z_source - 0.05))
         for zs_j, wz_s in zip(zs_pts, zs_wts, strict=True):
             zs_clip = float(max(zs_j, zd_clip + 0.05))
-            ddt_list.append(time_delay_distance_mpc(zd_clip, zs_clip, h0=70.0, omega_m=omega_m))
-            wt_list.append(float(wz_d * wz_s))
+            for om_k, wz_o in zip(om_pts, om_wts, strict=True):
+                ddt_list.append(time_delay_distance_mpc(zd_clip, zs_clip, h0=70.0, omega_m=float(om_k)))
+                wt_list.append(float(wz_d * wz_s * wz_o))
 
     w_arr = np.asarray(wt_list, dtype=np.float64)
     w_arr = w_arr / np.sum(w_arr)
@@ -170,19 +206,50 @@ def _rank1_kappa_marginal_loglike(
     tau0_pred: np.ndarray,
     kappa_mean: float,
     kappa_sigma: float,
+    *,
+    dt_cov: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Exact closed-form log N(dt_obs | (1 - kappa_mean) tau0, diag(dt_err^2) + kappa_sigma^2 tau0 tau0^T).
+    """Exact closed-form log N(dt_obs | (1 - kappa_mean) tau0, Sigma_dt + kappa_sigma^2 tau0 tau0^T).
+
+    Supports both diagonal `diag(dt_err^2)` and arbitrary positive-definite `(M, M)` delay
+    covariance `dt_cov` (for correlated multi-image quad delays sharing a common reference image)
+    via the Matrix Determinant Lemma and Sherman-Morrison-Woodbury identity.
 
     Shapes:
       dt_obs, dt_err: (M,)
+      dt_cov: optional (M, M)
       tau0_pred: (..., M)
     Returns:
       log_like: (...)
     """
-    inv_var = 1.0 / np.maximum(dt_err**2, 1e-8)  # (M,)
     resid = dt_obs - (1.0 - float(kappa_mean)) * tau0_pred  # (..., M)
     s2 = float(max(kappa_sigma, 0.0)) ** 2
+    m_dim = int(dt_obs.shape[0])
 
+    if dt_cov is not None and dt_cov.shape == (m_dim, m_dim) and m_dim > 1:
+        cov = 0.5 * (np.asarray(dt_cov, dtype=np.float64) + np.asarray(dt_cov, dtype=np.float64).T)
+        cov = cov + 1e-8 * np.eye(m_dim)
+        sign, logdet_cov = np.linalg.slogdet(cov)
+        if sign <= 0.0 or not np.isfinite(logdet_cov):
+            cov = np.diag(np.maximum(dt_err**2, 1e-8))
+            _, logdet_cov = np.linalg.slogdet(cov)
+        inv_cov = np.linalg.inv(cov)
+        v_r = np.einsum("ij,...j->...i", inv_cov, resid)
+        quad_base = np.sum(resid * v_r, axis=-1)
+        log_det_base = float(m_dim * np.log(2.0 * np.pi) + logdet_cov)
+
+        if s2 <= 1e-12:
+            return -0.5 * (log_det_base + quad_base)
+
+        v_t = np.einsum("ij,...j->...i", inv_cov, tau0_pred)
+        tau_norm2 = np.sum(tau0_pred * v_t, axis=-1)
+        dot_rt = np.sum(resid * v_t, axis=-1)
+        denom = np.maximum(1.0 + s2 * tau_norm2, 1e-12)
+        quad_total = quad_base - (s2 * (dot_rt**2)) / denom
+        log_det_total = log_det_base + np.log(denom)
+        return -0.5 * (log_det_total + quad_total)
+
+    inv_var = 1.0 / np.maximum(dt_err**2, 1e-8)  # (M,)
     quad_diag = np.sum((resid**2) * inv_var, axis=-1)
     log_det_diag = float(np.sum(np.log(2.0 * np.pi * np.maximum(dt_err**2, 1e-8))))
 
@@ -203,6 +270,7 @@ def evaluate_lens_likelihood_surface(
     gamma_grid: np.ndarray,
     *,
     omega_m: float = 0.30,
+    omega_m_sigma: float = 0.0,
 ) -> dict[str, np.ndarray | float]:
     """Compute log L_i(H_0, gamma') marginalized over (kappa_ext, z_lens, z_source), plus naive SIE baseline."""
     curves = build_epl_fermat_slope_curve(
@@ -237,9 +305,13 @@ def evaluate_lens_likelihood_surface(
     # dphi_gm has shape (G, M)
     dphi_gm = np.stack([np.asarray(curves[k], dtype=np.float64) for k in pair_keys], axis=-1)
 
-    # Include astrometric + macro-flux chi^2 dependence on gamma' (normalized to peak = 0)
-    chi2_g = np.asarray(curves["chi2"], dtype=np.float64)
-    log_astrom_g = -0.5 * (chi2_g - float(np.min(chi2_g)))
+    # For 2-image doubles, astrometry + lens centroid carry zero degrees of freedom on gamma';
+    # only include pure data chi2_data (excluding regularization priors) for 3/4-image quads.
+    if len(lens.image_x_arcsec) >= 3:
+        chi2_g = np.asarray(curves.get("chi2_data", curves["chi2"]), dtype=np.float64)
+        log_astrom_g = -0.5 * (chi2_g - float(np.min(chi2_g)))
+    else:
+        log_astrom_g = np.zeros(len(gamma_grid), dtype=np.float64)
 
     ddt_nodes, ddt_weights = _sample_ddt70_quadrature(
         lens.z_lens,
@@ -247,6 +319,7 @@ def evaluate_lens_likelihood_surface(
         lens.z_source,
         lens.z_source_sigma,
         omega_m=omega_m,
+        omega_m_sigma=omega_m_sigma,
     )
     # Convert dphi_gm (G, M) and ddt_nodes (Q,) at H0=70 into days: shape (Q, G, M)
     dt70_qgm = np.stack([fermat_diff_to_days(dphi_gm, float(ddt_q)) for ddt_q in ddt_nodes], axis=0)
@@ -285,6 +358,7 @@ def evaluate_lens_likelihood_surface(
         tau0_hqgm,
         kappa_mean=lens.kappa_ext_mean,
         kappa_sigma=eff_scale_sigma,
+        dt_cov=lens.delay_cov_days2,
     )  # (H, Q, G)
 
     # Quadrature marginalization over redshift nodes Q via log-sum-exp
@@ -298,7 +372,14 @@ def evaluate_lens_likelihood_surface(
     ddt70_nom = time_delay_distance_mpc(lens.z_lens, lens.z_source, h0=70.0, omega_m=omega_m)
     dt70_iso_m = np.asarray(fermat_diff_to_days(dphi_gm[iso_idx], ddt70_nom), dtype=np.float64)
     tau0_iso_hm = (70.0 / np.asarray(h0_grid, dtype=np.float64))[:, None] * dt70_iso_m[None, :]
-    ll_h0_sie = _rank1_kappa_marginal_loglike(dt_obs, dt_err, tau0_iso_hm, kappa_mean=0.0, kappa_sigma=0.0)
+    ll_h0_sie = _rank1_kappa_marginal_loglike(
+        dt_obs,
+        dt_err,
+        tau0_iso_hm,
+        kappa_mean=0.0,
+        kappa_sigma=0.0,
+        dt_cov=lens.delay_cov_days2,
+    )
 
     return {
         "log_like_hg": ll_hg,
@@ -312,19 +393,20 @@ def evaluate_lens_likelihood_surface(
 def run_hierarchical_h0_inference(
     lenses: list[LensCosmologyInput],
     *,
-    h0_min: float = 30.0,
-    h0_max: float = 120.0,
-    h0_steps: int = 181,
-    gamma_min: float = 1.70,
-    gamma_max: float = 2.30,
-    gamma_steps: int = 25,
-    mu_gamma_min: float = 1.80,
-    mu_gamma_max: float = 2.20,
-    mu_gamma_steps: int = 41,
+    h0_min: float = 20.0,
+    h0_max: float = 140.0,
+    h0_steps: int = 241,
+    gamma_min: float = 1.50,
+    gamma_max: float = 2.50,
+    gamma_steps: int = 41,
+    mu_gamma_min: float = 1.50,
+    mu_gamma_max: float = 2.50,
+    mu_gamma_steps: int = 101,
     sigma_gamma_intrinsic: float = 0.10,
     slacs_mu_gamma_mean: float = 2.02,
     slacs_mu_gamma_sigma: float = 0.06,
     omega_m: float = 0.30,
+    omega_m_sigma: float = 0.0,
 ) -> HierarchicalCosmologyResult:
     """Run individual and joint hierarchical Bayesian (H_0, mu_{gamma'}) inference across lenses."""
     h0_grid = np.linspace(h0_min, h0_max, h0_steps, dtype=np.float64)
@@ -347,7 +429,9 @@ def run_hierarchical_h0_inference(
     log_prior_g_indiv = -0.5 * ((gamma_grid - float(slacs_mu_gamma_mean)) / sig_indiv) ** 2
 
     for lens in lenses:
-        surf = evaluate_lens_likelihood_surface(lens, h0_grid, gamma_grid, omega_m=omega_m)
+        surf = evaluate_lens_likelihood_surface(
+            lens, h0_grid, gamma_grid, omega_m=omega_m, omega_m_sigma=omega_m_sigma
+        )
         ll_hg = np.asarray(surf["log_like_hg"], dtype=np.float64)  # (H, G)
         ll_sie_h = np.asarray(surf["log_like_h0_sie_nokappa"], dtype=np.float64)  # (H,)
         n_del = int(surf["n_delays"])
@@ -430,6 +514,11 @@ def run_hierarchical_h0_inference(
     mu_f = np.max(log_post_flat_hu, axis=0, keepdims=True)
     log_u_flat = np.squeeze(mu_f, axis=0) + np.log(np.sum(np.exp(log_post_flat_hu - mu_f) * dh, axis=0))
     pdf_u_flat = _normalize_pdf_1d(mu_gamma_grid, log_u_flat)
+
+    _warn_if_boundary_mass(h0_grid, pdf_h_slacs, "H0_slacs")
+    _warn_if_boundary_mass(h0_grid, pdf_h_flat, "H0_flat")
+    _warn_if_boundary_mass(mu_gamma_grid, pdf_u_slacs, "mu_gamma_slacs")
+    _warn_if_boundary_mass(mu_gamma_grid, pdf_u_flat, "mu_gamma_flat")
 
     hs_16, hs_50, hs_84 = _quantiles_from_pdf(h0_grid, pdf_h_slacs)
     hf_16, hf_50, hf_84 = _quantiles_from_pdf(h0_grid, pdf_h_flat)

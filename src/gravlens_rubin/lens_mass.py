@@ -60,6 +60,7 @@ class SIELensFitResult:
     predicted_delays_vs_a_days: dict[str, float]
     astrometric_rms_mas: float
     chi2_total: float
+    chi2_data: float = 0.0
     z_lens: float | None = None
     z_source: float | None = None
     h0_fiducial: float = 70.0
@@ -499,6 +500,7 @@ class EPLLensFitResult:
     predicted_delays_vs_a_days: dict[str, float]
     astrometric_rms_mas: float
     chi2_total: float
+    chi2_data: float = 0.0
     z_lens: float | None = None
     z_source: float | None = None
     h0_fiducial: float = 70.0
@@ -759,7 +761,16 @@ def fit_epl_shear_astrometry(
     lb = np.array(lb_list, dtype=np.float64)
     ub = np.array(ub_list, dtype=np.float64)
 
-    def _solve_beta_and_residuals(u: np.ndarray) -> tuple[np.ndarray, float, float]:
+    # For 2-image doubles, identify outer (minimum) vs inner (saddle) image from lens prior centroid
+    if n_img == 2:
+        r0_init = float(np.hypot(x_obs[0] - xd0, y_obs[0] - yd0))
+        r1_init = float(np.hypot(x_obs[1] - xd0, y_obs[1] - yd0))
+        outer_idx = 0 if r0_init >= r1_init else 1
+        inner_idx = 1 - outer_idx
+    else:
+        outer_idx, inner_idx = 0, 1
+
+    def _solve_beta_and_residuals(u: np.ndarray) -> tuple[np.ndarray, float, float, float]:
         if free_gamma:
             te, q, phi_rad, g1, g2, xd, yd, g_sl = u
         else:
@@ -826,6 +837,7 @@ def fit_epl_shear_astrometry(
             reg_res = np.array([(1.0 - q) / 0.45, g1 / 0.15, g2 / 0.15], dtype=np.float64)
 
         parts = [pos_res, lens_res, reg_res]
+        data_parts = [pos_res, lens_res]
 
         if free_gamma:
             parts.append(np.array([(g_sl - gamma_prior_mean) / gamma_prior_sigma], dtype=np.float64))
@@ -834,12 +846,19 @@ def fit_epl_shear_astrometry(
         super_mu_pen = np.maximum(np.log(abs_mu / 22.0), 0.0) / 0.20
         parts.append(super_mu_pen)
 
-        # For 2-image doubles, enforce opposite image parities (A minimum det>0, B saddle det<0)
+        # For 2-image doubles, enforce opposite image parities dynamically by deflector distance:
+        # outer image = minimum (det > 0), inner image = saddle (det < 0).
         if n_img == 2:
-            det0 = jac[0, 0, 0] * jac[0, 1, 1] - jac[0, 0, 1] * jac[0, 1, 0]
-            det1 = jac[1, 0, 0] * jac[1, 1, 1] - jac[1, 0, 1] * jac[1, 1, 0]
+            det_outer = (
+                jac[outer_idx, 0, 0] * jac[outer_idx, 1, 1]
+                - jac[outer_idx, 0, 1] * jac[outer_idx, 1, 0]
+            )
+            det_inner = (
+                jac[inner_idx, 0, 0] * jac[inner_idx, 1, 1]
+                - jac[inner_idx, 0, 1] * jac[inner_idx, 1, 0]
+            )
             parity_pen = np.array(
-                [max(0.0, -det0 + 0.02) / 0.02, max(0.0, det1 + 0.02) / 0.02],
+                [max(0.0, -det_outer + 0.02) / 0.02, max(0.0, det_inner + 0.02) / 0.02],
                 dtype=np.float64,
             )
             parts.append(parity_pen)
@@ -847,7 +866,9 @@ def fit_epl_shear_astrometry(
         if log_flux_ratios_obs is not None:
             pred_log_r = np.log(abs_mu[1:] / abs_mu[0])
             flux_sigma = 0.25 if n_img == 2 else (0.50 if n_img == 3 else 0.70)
-            parts.append((pred_log_r - log_flux_ratios_obs) / flux_sigma)
+            flux_res = (pred_log_r - log_flux_ratios_obs) / flux_sigma
+            parts.append(flux_res)
+            data_parts.append(flux_res)
 
         if delay_ratios_vs_ad and n_img >= 4 and "D" in labels:
             idx_d = labels.index("D")
@@ -862,9 +883,12 @@ def fit_epl_shear_astrometry(
                     r_pred = float((phi_tot[idx_x] - phi_tot[0]) / dphi_ad)
                     ratio_res.append((r_pred - float(r_obs)) / float(r_err))
             if ratio_res:
-                parts.append(np.asarray(ratio_res, dtype=np.float64))
+                ratio_arr = np.asarray(ratio_res, dtype=np.float64)
+                parts.append(ratio_arr)
+                data_parts.append(ratio_arr)
 
-        return np.concatenate(parts), float(beta_hat[0]), float(beta_hat[1])
+        data_chi2 = float(np.sum(np.concatenate(data_parts) ** 2))
+        return np.concatenate(parts), data_chi2, float(beta_hat[0]), float(beta_hat[1])
 
     best_cost = float("inf")
     init_list = [te_init, 0.82, 0.4, 0.0, 0.0, xd0, yd0] + ([g_fixed] if free_gamma else [])
@@ -919,7 +943,7 @@ def fit_epl_shear_astrometry(
                         best_cost = float(res.cost)
                         best_u = res.x.copy()
 
-    full_res, bx_hat, by_hat = _solve_beta_and_residuals(best_u)
+    full_res, data_chi2, bx_hat, by_hat = _solve_beta_and_residuals(best_u)
     if free_gamma:
         te_fit, q_fit, phi_fit, g1_fit, g2_fit, xd_fit, yd_fit, g_fit = best_u
     else:
@@ -970,6 +994,7 @@ def fit_epl_shear_astrometry(
         predicted_delays_vs_a_days=pred_delays,
         astrometric_rms_mas=rms_mas,
         chi2_total=float(2.0 * best_cost),
+        chi2_data=data_chi2,
         z_lens=z_lens,
         z_source=z_source,
         h0_fiducial=h0_fiducial,
@@ -998,6 +1023,7 @@ def build_epl_fermat_slope_curve(
     labels = image_labels if image_labels is not None else tuple(chr(ord("A") + i) for i in range(n_img))
     out: dict[str, np.ndarray] = {f"A{lbl}": np.zeros_like(g_arr) for lbl in labels[1:]}
     out["chi2"] = np.zeros_like(g_arr)
+    out["chi2_data"] = np.zeros_like(g_arr)
     out["rms_mas"] = np.zeros_like(g_arr)
     out["theta_e"] = np.zeros_like(g_arr)
 
@@ -1022,6 +1048,7 @@ def build_epl_fermat_slope_curve(
         for lbl in labels[1:]:
             out[f"A{lbl}"][k_idx] = fit_obj.delta_fermat_vs_a_arcsec2[f"A{lbl}"]
         out["chi2"][k_idx] = fit_obj.chi2_total
+        out["chi2_data"][k_idx] = fit_obj.chi2_data
         out["rms_mas"][k_idx] = fit_obj.astrometric_rms_mas
         out["theta_e"][k_idx] = fit_obj.params.theta_e_arcsec
 

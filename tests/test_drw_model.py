@@ -38,7 +38,8 @@ def test_resolved_multiband_drw_recovers_injected_time_delay() -> None:
     assert res.mode == "resolved_pair"
     assert abs(res.delay_days - true_delay) < 4.0
     assert res.delta_bic > 15.0
-    assert 0.45 < res.flux_ratio < 0.95
+    # In magnitude (log-flux) space, intrinsic AGN variability amplitude ratio across A & B is ~1.0
+    assert 0.75 < res.flux_ratio < 1.25
     assert res.is_interior_optimum is True
     assert res.hit_delay_bound is False
     assert res.hit_tau_bound is False

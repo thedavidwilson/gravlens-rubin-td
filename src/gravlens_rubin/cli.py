@@ -1695,14 +1695,14 @@ def fit_joint_12yr(
             tau_max_days=2500.0,
             tau_micro_min_days=220.0,
             tau_micro_max_days=3000.0,
-            microlensing_poly_order=0,
+            microlensing_poly_order=1,
             initial_flux_ratio=init_r,
         )
 
-        # Exact Schwarz parameter count difference: M1 uses 1 linear slope per B-band (`n_b_bands`),
-        # whereas M2 uses 0 linear slopes + 2 shared Matérn-5/2 kernel hyperparameters (sigma_micro, tau_micro).
-        n_b_bands = int(joint_lc.loc[joint_lc["component"] == "B", "band"].nunique())
-        delta_k_m2_vs_m1 = max(2 - n_b_bands, 1)
+        # Exact nested Schwarz parameter count difference: both M1 and M2 include linear drift
+        # (microlensing_poly_order=1) under REML, so M2 strictly nests M1 with delta_k = 2
+        # (sigma_micro, tau_micro).
+        delta_k_m2_vs_m1 = 2
         micro_bic_vs_m1 = float(
             2.0 * (micro_res.log_likelihood_lensed - static_res.log_likelihood_lensed)
             - float(delta_k_m2_vs_m1) * np.log(len(joint_lc))
@@ -2278,6 +2278,20 @@ def infer_h0_hierarchy(
         pa_light_val = float(raw_pa) if pd.notna(raw_pa) else None
         quad_sys_val = float(raw_qf) if pd.notna(raw_qf) else None
 
+        cov_json_path = cfg.resolve_path(Path("data/processed/quad_delay_covariances.json"))
+        quad_cov_map: dict[str, dict[str, object]] = {}
+        if cov_json_path.exists():
+            import json as _json
+            quad_cov_map = _json.loads(cov_json_path.read_text(encoding="utf-8"))
+
+        cov_entry = quad_cov_map.get(str(lid))
+        delay_cov_mat: np.ndarray | None = None
+        if cov_entry and cov_entry.get("cov_days2") is not None:
+            cov_keys = list(cov_entry.get("pair_keys", []))
+            sorted_keys = sorted(delays_obs.keys())
+            if cov_keys == sorted_keys:
+                delay_cov_mat = np.asarray(cov_entry["cov_days2"], dtype=np.float64)
+
         lens_inp = LensCosmologyInput(
             lens_source_id=lid,
             name=str(row.name),
@@ -2301,6 +2315,7 @@ def infer_h0_hierarchy(
             lens_q_light=q_light_val,
             lens_pa_deg_eon=pa_light_val,
             quadrupole_sys_frac=quad_sys_val,
+            delay_cov_days2=delay_cov_mat,
         )
         lens_inputs.append(lens_inp)
 
@@ -2311,7 +2326,7 @@ def infer_h0_hierarchy(
                 y_obs,
                 g_track_grid,
                 image_labels=labels,
-                image_fluxes=ordered["g_flux"].to_numpy(dtype=float),
+                image_fluxes=(ordered["g_flux"].to_numpy(dtype=float) if len(labels) >= 3 else None),
                 lens_pos_prior_arcsec=lens_prior,
                 lens_pos_sigma_arcsec=float(row.lens_pos_sigma_arcsec),
                 lens_q_prior=q_light_val,
@@ -2606,6 +2621,44 @@ def show_model_routes(
     for row in router.describe_routes():
         tbl.add_row(row["stage"], row["tier"], row["model"], row["thinking_level"], row["fallbacks"])
     console.print(tbl)
+
+
+@app.command("fit-hst-astrometry")
+def fit_hst_astrometry(
+    manifest: Annotated[Path, typer.Option("--manifest", help="Cosmology manifest CSV")] = Path("configs/time_delay_cosmology_manifest.csv"),
+    cutout_root: Annotated[Path, typer.Option("--cutout-root", help="Cached HST FITS cutouts directory")] = Path("data/raw/hst_cutouts"),
+    output_csv: Annotated[Path, typer.Option("--output-csv", help="Output HST deflector astrometry CSV")] = Path("outputs/hst_astrometry/hst_deflector_fits.csv"),
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+) -> None:
+    """Fit Gaia-anchored HST PSF-subtracted deflectors with calibrated SNRs and AB magnitudes."""
+    from gravlens_rubin.hst_astrometry import run_hst_deflector_batch
+
+    cfg = load_config(config, load_env=False)
+    mf = pd.read_csv(cfg.resolve_path(manifest))
+    targets = [(int(r.lens_source_id), str(r.known_label)) for r in mf.itertuples(index=False)]
+    df = run_hst_deflector_batch(
+        targets,
+        cutout_root=cfg.resolve_path(cutout_root),
+        raw_dir=cfg.resolve_path(Path("data/raw")),
+        out_csv=cfg.resolve_path(output_csv),
+    )
+    tbl = Table(title=f"HST Gaia-Anchored Deflector Fits ({len(df)} targets)")
+    for col in ("label", "instrument", "filter", "r_A_arcsec", "r_B_arcsec", "q_light", "pa_deg_eon", "ab_mag", "calibrated_snr"):
+        tbl.add_column(col)
+    for r in df.itertuples(index=False):
+        tbl.add_row(
+            str(r.label),
+            str(r.instrument),
+            str(r.filter),
+            f"{r.r_A_arcsec:.3f}",
+            f"{r.r_B_arcsec:.3f}",
+            f"{r.q_light:.3f}",
+            f"{r.pa_deg_eon:.1f}",
+            f"{r.ab_mag:.2f}" if pd.notna(r.ab_mag) else "—",
+            f"{r.calibrated_snr:+.1f}",
+        )
+    console.print(tbl)
+    console.print(f"[green]Saved calibrated HST deflector fits -> {output_csv}[/green]")
 
 
 @app.command("export-bq-sql")
