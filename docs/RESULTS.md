@@ -39,7 +39,7 @@ This document tracks reproducible pipeline runs, validation benchmarks, control-
   * **Fink LSST broker cross-match (top 25 highest-HESIOD multiplets, $4.5''$ cone):** **`19 / 25` matched (76% hit rate)**.
   * **Rubin photometry retrieved:** **`1,865` `diaSource` alerts** (`MJD 60987.28 – 61376.11`, **388.8-day baseline**, bands `u, g, r, i, z`) and **`4,958` 12-month forced-photometry epochs** (`MJD 61088.10 – 61376.11`, **288.0-day baseline**).
   * **Rubin cutouts retrieved:** **`36` Science/Template/Difference FITS triplets** (`108` FITS files, native **45×45 px** with `ROTPA`/`PC` WCS, `UNCERT`, `MASKPLANE`, and `PSFIMAGE` extensions).
-  * **Total local `data/` footprint:** **`5.81 MB`** (<4% of the 150 MB laptop budget).
+  * **Total local `data/` footprint:** **`5.81 MB`** (<4% of the 150 MB local disk budget).
 
 ### 2.2 Matched Gaia DR4 × Rubin LSST Multiplet Catalog (19 Matches)
 
@@ -157,7 +157,7 @@ This document tracks reproducible pipeline runs, validation benchmarks, control-
 
 * **Sample Construction:** Applying transit-split pruning and `is_color_consistent` to our 114 Rubin-DDF `GravLens` multiplets retained **61 color-consistent multiplets**, of which **49** were previously unqueried beyond Sweep #1's top 25 (`data/raw/gaia_ddf_sweep2b_candidates.parquet`).
 * **Fink LSST Cross-Match (Top 25 New Candidates):** **`15 / 25` matched (60% hit rate)** → **`737` `diaSource` alerts**, **`2,496` forced-photometry epochs**, and **`27` WCS-aligned FITS triplets** (`data/stamps_sweep2b/`).
-* **Cumulative Local Disk Footprint (Sweeps #1 + #2 Combined):** **`data/ = 10.88 MB`** (<8% of the 150 MB laptop budget), `outputs/ = 3.83 MB`.
+* **Cumulative Local Disk Footprint (Sweeps #1 + #2 Combined):** **`data/ = 10.88 MB`** (<8% of the 150 MB local disk budget), `outputs/ = 3.83 MB`.
 * **Gemini Triage Enrichment (Sweep #1 vs. Sweep #2B):** Filtering by Gaia BP/RP color consistency and transit-split pruning nearly **doubled** the `off_center_lensed_flicker` yield in live `gemini-decision-1` triage — rising from `12 / 36` (**33%**) in Sweep #1 to **`16 / 27` (59%)** in Cohort 2B (`7 dipole_astrometric_residual`, `4 nuclear_agn_single`; `1 REJECT_ARTIFACT`, `26 ESCALATE_HUMAN_REVIEW`).
 
 **Top Cohort 2B Candidates Ranked by Benchmark Embedding Similarity (`gemini-embedding-2`), `gemini-decision-1` Triage, and Visual Cutout Audit:**
@@ -220,7 +220,7 @@ This document tracks reproducible pipeline runs, validation benchmarks, control-
 
 * **Sample Construction:** `2,869` Gaia DR4 component rows across `RUBIN_EXPANDED_SOUTH_FIELDS` (`min_hesiod = 0.50`, $\theta_{AB} \in [0.35'', 2.5'']$, `n_obs >= 11` on both A & B, `G_A >= 17.5`, $\Delta G \le 2.5$) → `117` compact multiplets → `66` color-consistent (`35` with `redshift_qsoc`) → **`58` brand-new deduplicated candidates** (`data/raw/gaia_sweep3a_candidates.parquet`, excluding all Sweep #1, #2A, #2B targets and Table 3).
 * **Fink LSST Cross-Match:** **`12 / 58` matched (20.7% wide-area hit rate — 2.5× higher than the 8.2% all-South benchmark rate)** → `37` alerts (`9 / 12` lenses with **0.0% dipoles**), `30` forced-photometry rows, and **`20` WCS-aligned FITS triplets** (`data/stamps_sweep3a/`).
-* **Cumulative Local Disk Footprint (Sweeps #1 + #2 + #3 Combined):** **`data/ = 18.20 MB`** (12.1% of the 150 MB laptop budget), `outputs/ = 6.06 MB`.
+* **Cumulative Local Disk Footprint (Sweeps #1 + #2 + #3 Combined):** **`data/ = 18.20 MB`** (12.1% of the 150 MB local disk budget), `outputs/ = 6.06 MB`.
 * **Live Gemini Triage Breakthrough:** **`13 / 20` (65%) `off_center_lensed_flicker`** (vs. 33% in Sweep #1 and 59% in Sweep #2B), **`9 / 20` stamps passing our 0%-FPR calibrated lens cut**, and the **first `2` live `ACCEPT_HIGH_PRIORITY` real-sky triggers** (`3 REJECT_ARTIFACT`, `15 ESCALATE_HUMAN_REVIEW`). Because wide-area Rubin cadence outside DDFs currently provides 1–7 alerts per source, `fit-delays` awaits seasonal epoch accumulation (`0` sources $\ge 12$ epochs yet).
 
 **Top Cohort 3A Compact Southern Strong-Lens Candidates (Ranked by Calibrated Triage, Benchmark Similarity & Visual Audit):**
@@ -269,7 +269,7 @@ This document tracks reproducible pipeline runs, validation benchmarks, control-
 
 * **Sample Construction:** `2,925` Gaia DR4 component rows (`--wfd-south`, `min_hesiod = 0.50`, $\theta_{AB} \in [0.35'', 2.5'']$, `n_obs >= 11` on both A & B, `G_A >= 17.5`, $\Delta G \le 2.5$) → `95` compact multiplets (`54` color-consistent), merged with unqueried compact extragalactic DDF pairs and deduplicated against all Sweep #1–#3 targets & Table 3 → **`51` brand-new compact candidates** (`13` with `redshift_qsoc`).
 * **Fink LSST Cross-Match & Triage:** **`6 / 51` matched** → `144` alerts, `316` forced-photometry rows, and `9` WCS-aligned FITS triplets (`data/stamps_sweep4a/`). Live `gemini-decision-1` classified **`6 / 9` (66.7%)** as `off_center_lensed_flicker`, with **3 new candidates passing our 0%-FPR calibrated lens cut** (`p_off >= 0.45` & `priority >= 1.35`).
-* **Cumulative Local Disk Footprint (Sweeps #1–#4 Combined):** **`data/ = 20.03 MB`** (**13.4%** of the 150 MB laptop budget across 4 live sweeps!), `outputs/ = 6.53 MB`.
+* **Cumulative Local Disk Footprint (Sweeps #1–#4 Combined):** **`data/ = 20.03 MB`** (**13.4%** of the 150 MB local disk budget across 4 live sweeps!), `outputs/ = 6.53 MB`.
 
 | Gaia DR4 Name (`lens_source_id`) | $\theta_{AB}$ ($''$) | $G_A / G_B$ (`n_obs`) | $\Delta(\text{BP-RP})$ | Rubin `n_src` (Span, Bands, Dip) | `gemini-decision-1` Best (`p_off`, `p_align`, Prio) | Max Bench `cos_sim` | Visual Cutout & Literature Audit |
 | :--- | :---: | :---: | :---: | :---: | :--- | :---: | :--- |
@@ -482,7 +482,7 @@ Running `gravlens-rubin fit-quad-systems` across all 7 blindly recovered Souther
 
 ## 11. Power-Law (`EPL + Shear`) + DESI Legacy DR10 Group Convergence ($\kappa_{\mathrm{ext}}$) Hierarchical $H_0$ Inference
 
-Section 10.2 identified the two classic systematic degeneracies of strong-lens time-delay cosmography: (1) the **radial mass-profile slope** $\gamma'$ ($\rho(r) \propto r^{-\gamma'}$, where $\Delta\phi \propto \gamma' - 1$), and (2) the **external line-of-sight convergence** $\kappa_{\mathrm{ext}}$ from surrounding galaxy groups ($\Delta t \propto (1 - \kappa_{\mathrm{ext}}) D_{\Delta t}$). To resolve both directly from public survey data on a laptop (`gravlens-rubin fetch-dr10-env120` + `gravlens-rubin infer-h0-hierarchy`), we implemented three modules:
+Section 10.2 identified the two classic systematic degeneracies of strong-lens time-delay cosmography: (1) the **radial mass-profile slope** $\gamma'$ ($\rho(r) \propto r^{-\gamma'}$, where $\Delta\phi \propto \gamma' - 1$), and (2) the **external line-of-sight convergence** $\kappa_{\mathrm{ext}}$ from surrounding galaxy groups ($\Delta t \propto (1 - \kappa_{\mathrm{ext}}) D_{\Delta t}$). To resolve both directly from public survey data (`gravlens-rubin fetch-dr10-env120` + `gravlens-rubin infer-h0-hierarchy`), we implemented three modules:
 
 1. **Exact Tessore & Metcalf (2015, `A&A 580, A79`) Elliptical Power-Law (`EPL + Shear`) Solver (`src/gravlens_rubin/lens_mass.py`):**
    - Evaluates complex Gauss hypergeometric deflections ${}_2F_1(1, t/2; 2 - t/2; -((1-q)/(1+q))e^{2i\phi_{\mathrm{ell}}})$ ($t = \gamma' - 1$) to machine precision (`< 10^{-15}`), exact homogeneous Euler lens potentials $\psi_{\mathrm{EPL}} = \frac{x'\alpha_{x'} + y'\alpha_{y'}}{3 - \gamma'}$, and warm-started homotopy continuation across $\gamma' \in [1.70, 2.30]$ (`build_epl_fermat_slope_curve`) for 2-, 3-, and 4-image lenses.

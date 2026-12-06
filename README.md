@@ -1,6 +1,6 @@
 # GravLens DR4 + Rubin LSST: Finding Strongly Lensed Quasars and Measuring the Expansion Rate of the Universe
 
-A lightweight, reproducible Python research pipeline (`<45 MB` local data footprint) that discovers strongly lensed quasars in the Southern sky, measures the arrival-time delays between their multiple images, and uses those delays to measure the Hubble constant ($H_0$) from public astronomical archives on a standard laptop.
+A lightweight, reproducible Python research pipeline (`<45 MB` local data footprint) that discovers strongly lensed quasars in the Southern sky, measures the arrival-time delays between their multiple images, and uses those delays to measure the Hubble constant ($H_0$) from public astronomical archives.
 
 ---
 
@@ -98,3 +98,14 @@ uv run gravlens-rubin infer-h0-hierarchy
 ```
 
 All core astronomy, GP fitting, lens modeling, and cosmology commands run offline or against world-public survey APIs without any API keys. Set `GEMINI_API_KEY` in `.env` only if you want optional multimodal cutout triage or automated digest summaries.
+
+---
+
+## AI Transparency & Validation
+
+This repository follows the generative-AI disclosure policies of **The Open Journal of Astrophysics (OJAp)** and **AAS Journals**:
+
+* **No LLM Physics:** Every coupled `JAX`/`tinygp` GP time-delay fit, `SIE/EPL + Shear` Fermat solution, DESI DR10 $120''$ $\kappa_{\mathrm{ext}}$ calibration, HST PSF-subtracted centroid/morphology fit, red-sequence photo-$z_d$, and hierarchical Bayesian $H_0$ posterior is computed by deterministic, version-controlled Python code (`src/gravlens_rubin/`).
+* **Optional Triage Only:** Optional multimodal cutout triage (`gemini-embedding-2`, `gemini-decision-1`) and routine watchlist summaries are governed by `model_router.py` and are never used to compute time delays, lens mass models, or cosmological parameters.
+* **Verification:** All **35/35 automated `pytest` tests** pass offline, and all **17/17 references** (`30` attributed claims against `15` full-text PDFs) in [`paper/references.bib`](paper/references.bib) were audited to catch metadata discrepancies and prevent fabricated citations.
+* **Research & Writing Assistance:** This work was conducted with assistance from Google Antigravity powered by Google Gemini models for pipeline software engineering, analysis scripts, documentation, and manuscript drafting; the author reviewed, edited, and takes full responsibility for all code, results, figures, and text.

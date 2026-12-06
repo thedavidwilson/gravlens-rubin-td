@@ -24,7 +24,7 @@ gaia:
   g_mag_min: 14.0
   g_mag_max: 21.8
   min_n_obs: 5
-  # Default sample cap for fast laptop runs; increase for full-catalog sweeps
+  # Default sample cap for fast local runs; increase for full-catalog sweeps
   query_limit: 5000
   timeout_seconds: 60.0
 

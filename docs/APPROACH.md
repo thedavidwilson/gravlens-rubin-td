@@ -1,6 +1,6 @@
 # Approach & Pipeline Architecture
 
-This project is designed to run on a standard laptop with a `<45 MB` local data footprint, querying only public astronomical archives and running all statistical inference in Python (`JAX` + `tinygp`). Rather than downloading terabytes of raw survey pixels, every stage fetches compact catalog rows, small `30" x 30"` FITS cutouts, or targeted light curves on demand.
+This project is designed to run with a `<45 MB` local data footprint, querying only public astronomical archives and running all statistical inference in Python (`JAX` + `tinygp`). Rather than downloading terabytes of raw survey pixels, every stage fetches compact catalog rows, small `30" x 30"` FITS cutouts, or targeted light curves on demand.
 
 ---
 
