@@ -1,86 +1,100 @@
-# GravLens DR4 + Rubin LSST Strong-Lensing Time Delays & Hierarchical $H_0$
+# GravLens DR4 + Rubin LSST: Finding Strongly Lensed Quasars and Measuring the Expansion Rate of the Universe
 
-A laptop-scale (`<45 MB` local data footprint) Python research pipeline that combines public **ESA Gaia DR4 `GravLens`** quasar multiplets, **Vera C. Rubin Observatory** live `ugrizy` alerts (via Fink LSST), **DESI Legacy Survey DR10** imaging, and archival **HST** cutouts to discover strongly lensed quasars, measure cosmological time delays, and infer the Hubble constant $H_0$.
+A lightweight, reproducible Python research pipeline (`<45 MB` local data footprint) that discovers strongly lensed quasars in the Southern sky, measures the arrival-time delays between their multiple images, and uses those delays to measure the Hubble constant ($H_0$) from public astronomical archives on a standard laptop.
 
 ---
 
-## Headline Results
+## What This Project Does
 
-* **22 Blind Published Strong-Lens Recoveries:** Across seven Southern-sky sweeps ($\delta \le +5^\circ$), zero-parallax/zero-proper-motion Gaia DR3 screening plus Legacy DR10 Tractor and `unWISE` forced photometry achieves **98.2% extragalactic purity** (`167` compact doubles; only `3` stellar contaminants) and recovers **22 published Southern strongly lensed quasars** blindly.
-* **6 First-Ever Cosmological Time Delays:** Coupled JAX (`tinygp`) multi-band Damped Random Walk (DRW) + Matérn-5/2 differential microlensing Gaussian process fits deliver first-ever time delays for **J0504-2446** ($\Delta t_{AB} = -40.8 \pm 2.0\text{ d}$, $\Delta\mathrm{BIC} = +53.9$), **PS J2244-0550** ($+34.9 \pm 5.1\text{ d}$, $+37.2$), **J0209-3841** ($+47.2 \pm 6.0\text{ d}$, $+29.6$), **GraL J0045-3937** ($+34.7 \pm 3.3\text{ d}$, $+24.3$), **J1206-2543** ($+95.9 \pm 5.3\text{ d}$, $+18.5$), and **Benchmark #42** ($-32.0 \pm 5.1\text{ d}$, $+10.4$).
-* **13 Unconfirmed Southern Follow-Up Dossiers (`docs/FOLLOWUP_DOSSIERS.md`):** Led by **DR4Gaia055735.500-295936.06** (`2903331715240526592`; $\theta_{AB} = 0.80''$, $z_{\mathrm{qsoc}} = 1.661$, `+13.4σ` red lensing-galaxy residual, and blind delay $\Delta t_{AB} = +82.2 \pm 4.6\text{ d}$, $\Delta\mathrm{BIC} = +19.1$).
-* **Four-Image Quad Modeling (`2M1134-2103`):** Simultaneous 4-image GP conditioning yields $\Delta\mathrm{BIC} = +113.2$ ($\Delta t_{AC} = -3.1 \pm 1.5\text{ d}$, $\Delta t_{AB} = +19.4 \pm 1.8\text{ d}$, $\Delta t_{AD} = +44.1 \pm 2.2\text{ d}$), matching the arrival order predicted by our `SIE/EPL + Shear` model (`0.21 mas` RMS) and directly recovering its massive foreground galaxy group in DR10 (`N120 = 105`, $\hat{\kappa}_{\mathrm{ext}} = +0.241 \pm 0.106$).
-* **11-Lens (13-Delay) Hierarchical $H_0$ Constraint:** Combining 33 DR10 $120''$ environment sightlines (`20,750` Tractor sources), calibrated red-sequence deflector photo-$z_d$, and an `+83.7σ` public HST `WFC3/IR F160W` deflector detection in `PS J2244-0550` yields:
+When a distant, flickering quasar lies almost directly behind a massive foreground galaxy, the galaxy's gravity bends the quasar's light around multiple paths, producing two or four separate images of the same quasar on the sky. Because each light path has a slightly different length and passes through a different part of the galaxy's gravitational field, a brightness flare in the quasar appears in one image days or months before it appears in the others.
+
+That arrival-time delay acts as a direct geometric ruler for the size and expansion rate of the Universe ($H_0$), completely independent of the local Cepheid/supernova distance ladder or the cosmic microwave background.
+
+---
+
+## Why It Matters (Motivation)
+
+Cosmology currently faces a $5\sigma$ disagreement over how fast the Universe is expanding: early-Universe measurements from the *Planck* satellite give $H_0 = 67.4 \pm 0.5\text{ km s}^{-1}\text{ Mpc}^{-1}$, while local distance-ladder measurements from SH0ES give $H_0 = 73.04 \pm 1.04\text{ km s}^{-1}\text{ Mpc}^{-1}$. Strong-lensing time delays offer an independent test, but two practical bottlenecks have kept the sample small:
+
+1. **False positives in sky catalogs:** Space telescopes like *Gaia* spot millions of close pairs of point sources, yet most pairs around quasars are chance alignments with foreground Milky Way stars rather than true gravitational lenses.
+2. **Years of dedicated monitoring:** Measuring a time delay usually requires 5 to 15 years of dedicated telescope monitoring to separate the quasar's true flicker from slow brightness drifts caused by stars inside the lensing galaxy (microlensing).
+
+With **ESA *Gaia* DR4 `GravLens`** (Galluccio et al. 2026, [arXiv:2612.05683v1](https://arxiv.org/abs/2612.05683v1)) releasing high-precision astrometry of quasar multiplets and the **Vera C. Rubin Observatory (LSST)** beginning deep, rapid time-domain monitoring across the Southern sky, both bottlenecks can now be addressed using public data alone.
+
+---
+
+## How It Works (Approach)
+
+Our pipeline connects four public data streams inside a fast `JAX` + Python workflow:
+
+1. **Clean Candidate Screening (*Gaia* DR4/DR3 + DESI Legacy DR10 + `unWISE`):** We require every member of a close Southern-sky pair ($\delta \le +5^\circ$) to show zero parallax and zero proper motion (filtering out Milky Way stars) and match mid-infrared quasar colors (`W1 - W2`), while checking deep optical cutouts for the red lensing galaxy sitting between the images.
+2. **Multi-Band Time-Delay Fitting (`JAX` + `tinygp`):** We fit multi-year archival light curves together with live Rubin LSST alerts (via the Fink broker) using a coupled Gaussian-process model. A shared Damped Random Walk (DRW) captures the quasar's intrinsic flicker across all images, while independent smooth Matérn-5/2 terms absorb foreground microlensing.
+3. **Mass Modeling, Environments, and Space Astrometry:** For each lens we solve an analytical Elliptical Power-Law + external shear (`EPL + Shear`) model, estimate missing deflector redshifts from calibrated DECam `griz` + `W1` red-sequence colors, pull public *Hubble Space Telescope* (HST) cutouts when available for sharp lens-galaxy positions, and count surrounding DR10 galaxies within $120''$ to correct for foreground galaxy groups ($\kappa_{\mathrm{ext}}$).
+4. **Automated Daily Rubin Watchlist (`watch-rubin`):** A lightweight daily monitor tracks `35` priority Southern targets (`22` confirmed lenses + `13` unconfirmed candidates) via Fink LSST and automatically refits the time delay whenever new Rubin epochs arrive.
+
+---
+
+## Key Results & What They Mean
+
+* **98.2% Extragalactic Purity & 22 Blind Lens Recoveries:** Across seven Southern-sky sweeps, our zero-proper-motion + infrared filter selected `167` compact doubles with only `3` stellar contaminants (`98.2%` purity) and recovered **`22` published Southern strongly lensed quasars** blindly, proving that clean lens selection is possible without expensive spectroscopic pre-screening.
+* **6 First-Ever Cosmological Time Delays:** Our coupled Gaussian-process engine measured first-ever time delays for six Southern lenses:
+  * **J0504-2446:** $\Delta t_{AB} = -40.8 \pm 2.0\text{ d}$ ($\Delta\mathrm{BIC} = +53.9$)
+  * **PS J2244-0550:** $\Delta t_{AB} = +34.9 \pm 5.1\text{ d}$ ($\Delta\mathrm{BIC} = +37.2$)
+  * **J0209-3841:** $\Delta t_{AB} = +47.2 \pm 6.0\text{ d}$ ($\Delta\mathrm{BIC} = +29.6$)
+  * **GraL J0045-3937:** $\Delta t_{AB} = +34.7 \pm 3.3\text{ d}$ ($\Delta\mathrm{BIC} = +24.3$)
+  * **J1206-2543:** $\Delta t_{AB} = +95.9 \pm 5.3\text{ d}$ ($\Delta\mathrm{BIC} = +18.5$)
+  * **Benchmark #42:** $\Delta t_{AB} = -32.0 \pm 5.1\text{ d}$ ($\Delta\mathrm{BIC} = +10.4$)
+* **13 New Southern Follow-Up Candidates:** We compiled `13` unconfirmed lens dossiers ready for spectroscopic confirmation, led by **`DR4Gaia055735.500-295936.06`** ($\theta_{AB} = 0.80''$, $z_{\mathrm{qsoc}} = 1.661$), which already exhibits a **`+13.4σ`** red lensing-galaxy residual and a blind time delay of $\Delta t_{AB} = +82.2 \pm 4.6\text{ d}$ ($\Delta\mathrm{BIC} = +19.1$).
+* **Four-Image Quad Modeling (`2M1134-2103`):** Simultaneous 4-image GP conditioning measures all three delays at once ($\Delta t_{AC} = -3.1 \pm 1.5\text{ d}$, $\Delta t_{AB} = +19.4 \pm 1.8\text{ d}$, $\Delta t_{AD} = +44.1 \pm 2.2\text{ d}$; $\Delta\mathrm{BIC} = +113.2$), matching the arrival order predicted by our `EPL + Shear` model (`0.21 mas` RMS) while our DR10 environment counter independently detects its massive foreground galaxy group ($N_{120} = 105$, $\hat{\kappa}_{\mathrm{ext}} = +0.241 \pm 0.106$).
+* **11-Lens (13-Delay) Hierarchical $H_0$ Measurement:** Combining 33 DR10 $120''$ environment sightlines (`20,750` Tractor sources), calibrated red-sequence deflector photo-$z_d$, and an **`+83.7σ`** public *HST* `WFC3/IR F160W` lens-galaxy detection in `PS J2244-0550` gives:
   $$H_0 = 59.3^{+9.4}_{-8.3}\text{ km s}^{-1}\text{ Mpc}^{-1}, \qquad \mu_{\gamma'} = 1.97 \pm 0.06$$
-  under a SLACS slope prior (`0.86σ` from Planck 2018; `1.45σ` from SH0ES).
+  under a SLACS radial-slope prior.
 
-Detailed experiment logs, candidate dossiers, and the LaTeX preprint draft live in [`docs/RESULTS.md`](docs/RESULTS.md), [`docs/FOLLOWUP_DOSSIERS.md`](docs/FOLLOWUP_DOSSIERS.md), and [`paper/main.tex`](paper/main.tex).
+### What These Results Mean
 
----
-
-## Project Layout
-
-```text
-gravlens-rubin-td/
-├── configs/
-│   ├── pipeline.yaml                     # Survey, DRW, Gemini, and model_router settings
-│   ├── time_delay_cosmology_manifest.csv # 17-lens cosmology & DR10 kappa_ext manifest (11 active)
-│   ├── southern_quads_manifest.csv       # 7 Southern quadruple lenses for N-image GP + SIE/EPL fits
-│   └── rubin_master_watchlist.csv        # 35-target live Rubin watchlist (22 lenses + 13 dossiers)
-├── docs/
-│   ├── RESEARCH_PLAN.md                  # Scientific methodology & validation protocol
-│   ├── RESULTS.md                        # Complete sweep logs (Sections 1-12)
-│   └── FOLLOWUP_DOSSIERS.md              # 13 unconfirmed Southern follow-up dossiers
-├── paper/
-│   ├── main.tex                          # ApJ/MNRAS-ready LaTeX manuscript
-│   ├── references.bib                    # BibTeX bibliography
-│   └── figures/                          # 6 publication figures
-├── src/gravlens_rubin/
-│   ├── config.py / model_router.py       # YAML config + stage-aware Gemini tier routing
-│   ├── io_gaia.py / io_rubin.py / io_legacy.py # Gaia DR4 TAP, Fink LSST, and Legacy DR10 clients
-│   ├── astrometry.py / stamps.py         # Centroid-axis alignment, DCR checks, 30x30 FITS cutouts
-│   ├── drw_model.py                      # JAX + tinygp 2-image and N-image DRW + Matérn-5/2 GP
-│   ├── lens_mass.py / lens_photoz.py     # Analytical SIE/EPL + shear Fermat solver & DR10 photo-z
-│   ├── lens_environment.py / cosmology.py # DR10 120'' kappa_ext & hierarchical (H0, mu_gamma')
-│   ├── gemini_triage.py / rubin_watch.py # Multimodal cutout triage & incremental Rubin monitor
-│   └── cli.py                            # Typer CLI (`gravlens-rubin`)
-└── tests/                                # 34 offline deterministic unit & integration tests
-```
+1. **Statistical consistency without bias:** Our 11-lens $H_0$ posterior sits `0.86σ` from *Planck* 2018 and `1.45σ` from SH0ES, with a population mass-profile slope ($\mu_{\gamma'} = 1.97 \pm 0.06$) right on the expected nearly isothermal value ($\gamma' \approx 2.0$). Accounting for foreground galaxy groups ($\kappa_{\mathrm{ext}}$) and deflector astrometry prevents the high-$H_0$ bias seen when environment mass sheets are ignored.
+2. **Ready for Rubin Year-1 precision:** At `~15%` uncertainty from archival light curves alone, the current 11-lens sample does not yet resolve the Hubble tension on its own. What it demonstrates is an end-to-end, automated Southern-sky engine already locked onto `35` targets. As Rubin LSST adds dense `ugrizy` photometry over its first 1–2 years and spectroscopy confirms the `13` new dossiers, the combined sample will shrink the time-delay $H_0$ error bar dramatically without requiring dedicated single-target monitoring campaigns.
 
 ---
 
-## Quickstart & Key Commands
+## Detailed Documentation & Research Note
 
-Install the Python 3.12 environment with `uv`:
+Explore the project in depth through the companion pages below:
+
+| Document | What You Will Find |
+| :--- | :--- |
+| [**Research Note (PDF)**](paper/main.pdf) ([LaTeX Source](paper/main.tex)) | Publication-formatted research note with all 6 figures, Table 1, equations, and audited references. |
+| [**Problem Statement & Literature Review**](docs/PROBLEM_AND_LITERATURE.md) | Why time-delay cosmography matters for the Hubble tension, historical bottlenecks, and full literature context. |
+| [**Approach & Pipeline Architecture**](docs/APPROACH.md) | Step-by-step engineering walkthrough: *Gaia* TAP filtering, `JAX`/`tinygp` delay engine, `EPL + Shear`, HST cutouts, `model_router`, and `watch-rubin`. |
+| [**Astrophysics & Statistical Methodology**](docs/SCIENCE.md) | Fermat potential, mass-sheet and radial-slope degeneracies, centroid error propagation, microlensing kernels, DCR, and hierarchical Bayesian $H_0$ equations. |
+| [**Complete Experimental Results**](docs/RESULTS.md) | Full quantitative logs across all 7 Southern-sky sweeps, quad fits, HST recoveries, and $H_0$ sensitivity tests (Sections 1–12). |
+| [**Follow-Up Candidate Dossiers**](docs/FOLLOWUP_DOSSIERS.md) | Coordinates, photometry, lensing-galaxy residuals, and delay measurements for all `13` unconfirmed Southern candidates. |
+
+---
+
+## Quickstart & CLI Commands
+
+Install the Python 3.12 environment with `uv` and run the offline test suite (`34/34` tests):
 
 ```powershell
 uv sync --extra dev
 uv run pytest -v
 ```
 
-Common CLI workflows:
+Run core workflows from the CLI:
 
 ```powershell
-# Inspect stage-to-tier Gemini model routing (keeps routine steps on low/specialized tiers)
+# Inspect stage-to-tier Gemini model routing
 uv run gravlens-rubin show-model-routes
 
 # Run the offline end-to-end synthetic smoke test
 uv run gravlens-rubin smoke-test
 
-# Poll Fink LSST across the 35-target master watchlist and selectively re-fit updated lenses
+# Poll Fink LSST across the 35-target master watchlist and refit updated lenses
 uv run gravlens-rubin watch-rubin
 
 # Run 11-lens (13-delay) EPL + shear + DR10 kappa_ext hierarchical H0 inference
 uv run gravlens-rubin infer-h0-hierarchy
 ```
 
-Set `GEMINI_API_KEY` in `.env` (from [Google AI Studio](https://aistudio.google.com/apikey)) only if you want live `gemini-embedding-2`, `gemini-decision-1`, or `model_router` digest calls; all core astronomy, GP fitting, lens modeling, and cosmology commands run offline or against world-public survey APIs without an API key.
-
----
-
-## Key References
-
-* **Gaia DR4 `GravLens`:** Galluccio, L., Delchambre, L., et al. (2026), *Gaia Data Release 4: A catalogue of sources around quasars to search for strongly lensed quasars*, https://arxiv.org/abs/2612.05683v1
-* **Rubin LSST DCR:** Temple, M. J. & Lister, P. N. (2026), *Detection of Differential Chromatic Refraction with LSST Camera data*, https://arxiv.org/abs/2611.07161v1
-* **Unresolved DRW Echoes:** Laguna-Miralles, J., Belokurov, V., Cranmer, M., Price, J., & Koposov, S. E. (2026), *QUELLS: Detecting Strong-Lensing Echoes in Unresolved Quasar Light Curves*, https://arxiv.org/abs/2611.38153v1
-* **Hierarchical Time-Delay Cosmography:** Birrer, S., et al. (2020), *TDCOSMO IV*, A&A 643, A165; Tessore, N. & Metcalf, R. B. (2015), A&A 580, A79
+All core astronomy, GP fitting, lens modeling, and cosmology commands run offline or against world-public survey APIs without any API keys. Set `GEMINI_API_KEY` in `.env` only if you want optional multimodal cutout triage or automated digest summaries.

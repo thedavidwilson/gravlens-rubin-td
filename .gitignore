@@ -14,6 +14,7 @@ build/
 .env
 .env.local
 *.json.key
+.licenses/
 
 # Research data & generated outputs (keep local footprint <150 MB outside git)
 data/raw/*
