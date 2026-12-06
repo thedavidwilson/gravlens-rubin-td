@@ -603,6 +603,13 @@ Updating the 6 active cosmology lenses above in `configs/time_delay_cosmology_ma
   (Flat $\mu_{\gamma'}$ prior: $H_0 = 46.2^{+6.3}_{-5.5}\text{ km s}^{-1}\text{ Mpc}^{-1}$, $\mu_{\gamma'} = 1.83 \pm 0.04$.)
 * **Physical Diagnostic from Space Astrometry:** Replacing `0.08''–0.22''` ground-based centroid errors with `0.020''–0.052''` Hubble centroids brings `PS J2122-1621` onto $H_0 = 66.3^{+32.8}_{-24.9}$ and keeps 4-image quad `2M1134-2103` at $H_0 = 77.5^{+23.4}_{-22.4}\text{ km s}^{-1}\text{ Mpc}^{-1}$, while exposing an informative modeling floor in two-image doubles: once astrometric centroid error drops below `0.03''`, unmodeled 2D lens ellipticity and external shear—such as the face-on spiral disk visible in our HST cutout of `J0504-2446` ($\gamma' = 1.72$) and the high-precision double `DES J0407-5006` ($48.0^{+8.9}_{-8.1}$)—dominate the single-lens error budget until pixel-level Einstein-ring lens modeling is incorporated.
 
+### 13.3 Cosmography Audit of Hubble-Confirmed `Dossier #11 (J0557-2959)` (`12`-Lens Sensitivity Test)
+
+To test promoting our newly Hubble-confirmed lens **`J0557-2959 (Dossier #11)`** (`2903331715240526592`) directly into the $H_0$ hierarchy, we measured its calibrated Hubble deflector photometry (`HST ACS/WFC F814W = 22.66 AB`, implying an $L_*$ early-type Hubble-diagram deflector redshift of $z_d = 0.93 \pm 0.15$ at $z_{\mathrm{qsoc}} = 1.661$) and fetched its `120''` DESI Legacy DR10 environment box (`793` Tractor sources -> `N120 = 42, N45 = 7`, $\hat{\kappa}_{\mathrm{ext}} = -0.035 \pm 0.032$, `UNDERDENSE` clean field sightline; `21,543` total DR10 environment rows across `34` sightlines).
+
+* **12-Lens Sensitivity Result:** Including `J0557-2959` as an active 12th lens shifts the hierarchical posterior from $49.8^{+6.7}_{-6.0}$ to $47.5^{+6.6}_{-6.0}\text{ km s}^{-1}\text{ Mpc}^{-1}$ ($\mu_{\gamma'} = 1.92 \pm 0.05$), with `J0557-2959` itself returning $H_0 = 37.1^{+15.2}$ (`SIE, κ=0` hitting the $30\text{ km s}^{-1}\text{ Mpc}^{-1}$ lower grid boundary).
+* **Physical Interpretation & Audit Classification:** At $z_d = 0.93, z_s = 1.661$, the Hubble-measured `0.795''` geometry ($r_A = 0.495''$, $r_B = 0.300''$) predicts an isothermal Fermat delay of `~19–25 d` at $H_0 = 70$, roughly `3–4×` shorter than our blind `+82.2 ± 4.6 d` delay from `22` sparse Gaia `B`-image transits. This points either to a very high deflector redshift ($z_d > 1.1$, close to $z_s$) or a sparse-sampling seasonal alias of the true `~20–25 d` delay. We therefore retain `J0557-2959` in `configs/time_delay_cosmology_manifest.csv` (`18` total lenses) under `audit` status pending spectroscopic $z_d, z_s$ and dense Rubin Year-1 cadence.
+
 
 
 

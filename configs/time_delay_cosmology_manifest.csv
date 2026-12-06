@@ -12,6 +12,7 @@ lens_source_id,name,known_label,z_lens,z_lens_sigma,z_source,z_source_sigma,ra_l
 4999447421238071936,DR4Gaia004528.007-393734.85,GraL J0045-3937,0.509,0.156,1.850,0.010,11.366504,-39.626291,0.18,34.73,3.28,,,,,False,MAST HST=0; awaits HST Program 17308 execution for sub-arcsec deflector centroid
 4964421000865877248,DR4Gaia020913.109-384146.41,J0209-3841,0.530,0.239,2.870,0.010,32.304751,-38.696083,0.18,47.18,5.96,,,,,False,MAST HST=0; awaits HST Program 17308 execution for sub-arcsec deflector centroid
 2623596445097415040,DR4Gaia224411.367-055050.36,PS J2244-0550,1.000,0.250,2.840,0.010,341.047282,-5.847227,0.04,34.86,5.05,,,,,True,
+2903331715240526592,DR4Gaia055735.500-295936.06,J0557-2959 (Dossier #11),0.930,0.150,1.661,0.050,89.397905,-29.993214,0.020,82.15,4.62,,,,,False,Hubble-confirmed (F814W=22.66 +230.8s) & DR10 kappa=-0.035; +82.2d vs ~20d geometric delay awaits spec z_d/z_s & Rubin cadence
 3783971985706909184,DR4Gaia111623.559-065738.87,HE 1113-0641,0.750,0.100,1.235,0.005,169.098012,-6.960847,0.08,-1.19,0.26,-15.45,0.66,,,False,0.54'' quad with blended 4th image inverting 3-image Fermat parity
 4883180423150691584,DR4Gaia040559.816-330851.41,DES J0405-3308,0.300,0.080,1.713,0.002,61.499003,-33.147581,0.08,-74.45,0.58,-75.30,0.76,,,False,Symmetric cross (sub-day geometric delay aliased by seasonal scanning)
 5124658637176714112,DR4Gaia021416.309-210535.40,WG 0214-2105,0.220,0.060,3.229,0.002,33.568176,-21.093132,0.08,-141.76,1.11,-20.26,0.96,,,False,Low-SNR high-z (z_s=3.23) variability with ΔBIC=+1.3
