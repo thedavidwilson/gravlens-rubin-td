@@ -54,7 +54,7 @@ Our pipeline connects four public data streams inside a fast `JAX` + Python work
 
 ### What These Results Mean
 
-1. **Accounting for environments, parity, and sparse-epoch systematics:** Correcting for foreground galaxy groups ($\kappa_{\mathrm{ext}}$) and full 3×3 delay covariance places 4-image quad `2M1134-2103` at 88.2<sup>+27.6</sup><sub>−25.8</sub> km s<sup>−1</sup> Mpc<sup>−1</sup>, while dynamic inner-saddle/outer-minimum parity assignment places spiral-host `J0504-2446` at 71.1<sup>+26.9</sup><sub>−30.0</sub> and `J1206-2543` at 70.3<sup>+32.0</sup><sub>−24.7</sub> km s<sup>−1</sup> Mpc<sup>−1</sup>—all in concordance with *Planck* and SH0ES. The lower combined Tier-2 median (*H*<sub>0</sub> = 43.4<sup>+7.9</sup><sub>−8.3</sub> km s<sup>−1</sup> Mpc<sup>−1</sup>) is pulled down primarily by `SDSS J1335+0118` (30.7<sup>+7.4</sup><sub>−5.9</sub> km s<sup>−1</sup> Mpc<sup>−1</sup>), where sparse 37-epoch *Gaia* sampling yields `+82.1 ± 9.0 d` compared to `56.0 ± 5.9 d` from 9-year COSMOGRAIL monitoring.
+1. **Accounting for environments, parity, Einstein rings, and sparse-epoch systematics:** Correcting for foreground galaxy groups ($\kappa_{\mathrm{ext}}$) and full 3×3 delay covariance places 4-image quad `2M1134-2103` at 88.2<sup>+27.6</sup><sub>−25.8</sub> km s<sup>−1</sup> Mpc<sup>−1</sup>, while dynamic inner-saddle/outer-minimum parity assignment and pixel-level HST Einstein-ring modeling (`RingSNR = 75.6`, $\mathrm{PA}_{\mathrm{mass}} = 157.7^\circ$ vs. $\mathrm{PA}_{\mathrm{light}} = 155.3^\circ$) place spiral-host `J0504-2446` at 71.1<sup>+26.9</sup><sub>−30.0</sub> and `J1206-2543` at 70.3<sup>+32.0</sup><sub>−24.7</sub> km s<sup>−1</sup> Mpc<sup>−1</sup>—all in concordance with *Planck* and SH0ES. The lower combined Tier-2 median (*H*<sub>0</sub> = 43.4<sup>+7.9</sup><sub>−8.3</sub> km s<sup>−1</sup> Mpc<sup>−1</sup>) is pulled down by `SDSS J1335+0118` alone (30.7<sup>+7.4</sup><sub>−5.9</sub> km s<sup>−1</sup> Mpc<sup>−1</sup> from a flat sparse-epoch *Gaia* plateau at `+82.1 ± 9.0 d` vs. `56.0 ± 5.9 d` from 9-yr COSMOGRAIL monitoring); excluding `SDSS J1335+0118` yields *H*<sub>0</sub> = 57.8<sup>+8.5</sup><sub>−7.7</sub> km s<sup>−1</sup> Mpc<sup>−1</sup> (`1.12σ` from *Planck* 2018, `1.78σ` from SH0ES).
 2. **Ready for Rubin Year-1 precision:** This benchmark demonstrates an end-to-end, automated Southern-sky engine already locked onto `35` targets (`gravlens-rubin watch-rubin`). As Rubin LSST adds dense `ugrizy` photometry over its first 1–2 years and spectroscopy confirms the `13` new dossiers, the combined sample will resolve sparse-epoch aliases and tighten the time-delay $H_0$ constraint without requiring proprietary monitoring campaigns.
 
 ---
@@ -65,7 +65,7 @@ Explore the project in depth through the companion pages below:
 
 | Document | What You Will Find |
 | :--- | :--- |
-| [**Research Note (PDF)**](paper/main.pdf) ([LaTeX Source](paper/main.tex) \| [Overleaf / arXiv Bundle](paper/overleaf_bundle.zip)) | Publication-formatted research note with all 7 full-width figures, Table 1, 6 HST quad models, equations, and audited references. |
+| [**Research Note (PDF)**](paper/main.pdf) ([LaTeX Source](paper/main.tex) \| [Overleaf / arXiv Bundle](paper/overleaf_bundle.zip)) | Publication-formatted research note with all 8 full-width figures, Table 1, 6 HST quad models, pixel-level Einstein-ring fit, equations, and audited references. |
 | [**Problem Statement & Literature Review**](docs/PROBLEM_AND_LITERATURE.md) | Why time-delay cosmography matters for the Hubble tension, historical bottlenecks, and full literature context. |
 | [**Approach & Pipeline Architecture**](docs/APPROACH.md) | Step-by-step engineering walkthrough: *Gaia* TAP filtering, `JAX`/`tinygp` delay engine, `EPL + Shear`, HST cutouts, `model_router`, and `watch-rubin`. |
 | [**Astrophysics & Statistical Methodology**](docs/SCIENCE.md) | Fermat potential, mass-sheet and radial-slope degeneracies, centroid error propagation, microlensing kernels, DCR, and hierarchical Bayesian $H_0$ equations. |
@@ -77,7 +77,7 @@ Explore the project in depth through the companion pages below:
 
 ## Quickstart & CLI Commands
 
-Install the Python 3.12 environment with `uv` and run the offline test suite (`43/43` tests):
+Install the Python 3.12 environment with `uv` and run the offline test suite (`45/45` tests):
 
 ```powershell
 uv sync --extra dev
@@ -101,6 +101,9 @@ uv run gravlens-rubin infer-h0-hierarchy
 
 # Run calibrated Gaia-anchored HST deflector astrometry & morphology fits
 uv run gravlens-rubin fit-hst-astrometry
+
+# Run pixel-level HST Einstein-ring EPL+Shear models
+uv run gravlens-rubin fit-einstein-rings
 ```
 
 All core astronomy, GP fitting, lens modeling, and cosmology commands run offline or against world-public survey APIs without any API keys. Set `GEMINI_API_KEY` in `.env` only if you want optional multimodal cutout triage or automated digest summaries.
@@ -113,7 +116,7 @@ This repository follows the generative-AI disclosure policies of **The Open Jour
 
 * **No LLM Physics:** Every coupled `JAX`/`tinygp` GP time-delay fit, `SIE/EPL + Shear` Fermat solution, DESI DR10 $120''$ $\kappa_{\mathrm{ext}}$ calibration, HST PSF-subtracted centroid/morphology fit, red-sequence photo-$z_d$, and hierarchical Bayesian $H_0$ posterior is computed by deterministic, version-controlled Python code (`src/gravlens_rubin/`).
 * **Optional Triage Only:** Optional multimodal cutout triage (`gemini-embedding-2`, `gemini-decision-1`) and routine watchlist summaries are governed by `model_router.py` and are never used to compute time delays, lens mass models, or cosmological parameters.
-* **Verification:** All **43/43 automated `pytest` tests** pass offline (including regression tests for parity, regularization decoupling, full quad covariance, calibrated HST SNRs, and magnitude-space REML nesting), and all **18/18 references** in [`paper/references.bib`](paper/references.bib) are cited and audited against primary sources.
+* **Verification:** All **45/45 automated `pytest` tests** pass offline (including regression tests for parity, regularization decoupling, full quad covariance, calibrated HST SNRs, magnitude-space REML nesting, and pixel-level Einstein rings), and all **18/18 references** in [`paper/references.bib`](paper/references.bib) are cited and audited against primary sources.
 * **Research & Writing Assistance:** This work was conducted with assistance from Google Antigravity powered by Google Gemini models for pipeline software engineering, analysis scripts, documentation, and manuscript drafting; the author reviewed, edited, and takes full responsibility for all code, results, figures, and text.
 
 ### Citation & License
