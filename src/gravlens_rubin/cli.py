@@ -2661,6 +2661,58 @@ def fit_hst_astrometry(
     console.print(f"[green]Saved calibrated HST deflector fits -> {output_csv}[/green]")
 
 
+@app.command("fit-einstein-rings")
+def fit_einstein_rings(
+    cutout_root: Annotated[Path, typer.Option("--cutout-root", help="Cached HST FITS cutouts directory")] = Path("data/raw/hst_cutouts"),
+    output_csv: Annotated[Path, typer.Option("--output-csv", help="Output HST Einstein-ring fits CSV")] = Path("outputs/hst_astrometry/hst_einstein_ring_fits.csv"),
+    plots_dir: Annotated[Path, typer.Option("--plots-dir", help="Diagnostic ring plots directory")] = Path("outputs/hst_astrometry/einstein_rings"),
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+) -> None:
+    """Fit pixel-level HST Einstein-ring EPL+Shear models to resolved 2-image HST doubles."""
+    from gravlens_rubin.einstein_ring import fit_hst_einstein_ring
+    from gravlens_rubin.hst_astrometry import load_gaia_components_sorted, pick_best_hst_fits
+
+    cfg = load_config(config, load_env=False)
+    targets = [
+        (2959785663027256832, "J0504-2446"),
+        (4830236636170244480, "DES J0407-5006"),
+        (6835936404342726400, "PS J2122-1621"),
+    ]
+    rows: list[dict[str, object]] = []
+    for lid, label in targets:
+        fpath = pick_best_hst_fits(cfg.resolve_path(cutout_root) / str(lid))
+        if fpath is None:
+            continue
+        comps = load_gaia_components_sorted(cfg.resolve_path(Path("data/raw")), lid)
+        if len(comps) < 2:
+            continue
+        out_png = cfg.resolve_path(plots_dir) / f"{lid}_einstein_ring.png"
+        res = fit_hst_einstein_ring(fpath, comps, lens_source_id=lid, label=label, plot_path=out_png)
+        rows.append(
+            {
+                "lens_source_id": res.lens_source_id,
+                "label": res.label,
+                "instrument": res.instrument,
+                "filter": res.filter_name,
+                "theta_e_arcsec": round(res.theta_e_arcsec, 4),
+                "q_mass": round(res.q_mass, 3),
+                "pa_mass_deg_eon": round(res.pa_mass_deg_eon, 1),
+                "gamma_ext": round(res.gamma_ext, 4),
+                "gamma_ext_pa_deg_eon": round(res.gamma_ext_pa_deg_eon, 1),
+                "ring_snr": round(res.ring_snr, 1),
+                "ring_reduced_chi2": round(res.ring_reduced_chi2, 2),
+                "delta_fermat_ab_arcsec2": round(res.delta_fermat_ab_arcsec2, 4),
+                "quadrupole_sys_frac_est": round(res.quadrupole_sys_frac_est, 2),
+                "astrom_rms_mas": round(res.astrom_rms_mas, 2),
+            }
+        )
+    df = pd.DataFrame(rows)
+    out_p = cfg.resolve_path(output_csv)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out_p, index=False)
+    console.print(f"[green]Saved {len(df)} HST Einstein-ring EPL+Shear fits -> {output_csv}[/green]")
+
+
 @app.command("export-bq-sql")
 def export_bq_sql(
     gravlens_bq_table: Annotated[str, typer.Argument(help="BigQuery table path for uploaded GravLens multiplets")],

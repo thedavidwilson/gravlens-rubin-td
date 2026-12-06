@@ -648,6 +648,25 @@ Following an independent 15-finding (`G01`–`G15`) methodological audit, we upg
    * **Tier 2 (Full Clean Sample, $N=6$, 8 delays):** $H_0 = 43.4^{+7.9}_{-8.3}\text{ km s}^{-1}\text{ Mpc}^{-1}$ ($\mu_{\gamma'} = 2.00 \pm 0.06$, `3.04σ` from Planck 2018, `3.73σ` from SH0ES; unchanged to `<0.1` $\text{km s}^{-1}\text{ Mpc}^{-1}$ under Planck $\Omega_m \sim \mathcal{N}(0.315, 0.007^2)$). Individually, `J0504-2446` ($71.1^{+26.9}_{-30.0}$), `J1206-2543` ($70.3^{+32.0}_{-24.7}$), and `2M1134-2103` ($88.2^{+27.6}_{-25.8}$) agree with concordance cosmology, whereas `SDSS J1335+0118` ($30.7^{+7.4}_{-5.9}$, from sparse 37-epoch Gaia delay $+82.1 \pm 9.0\text{ d}$ vs. COSMOGRAIL $56.0 \pm 5.9\text{ d}$) pulls the joint median low.
    * **Verification (`G15`):** All `43/43` offline `pytest` tests pass.
 
+---
+
+## 15. Pixel-Level HST Einstein-Ring Modeling & `SDSS J1335+0118` Systematic Decomposition (`v1.2.0`)
+
+To isolate the remaining dominant systematic driving the `v1.1.0` joint median ($43.4^{+7.9}_{-8.3}\text{ km s}^{-1}\text{ Mpc}^{-1}$), we (1) diagnosed `SDSS J1335+0118`'s 37-epoch *Gaia* DR4 profile likelihood and (2) implemented pixel-level HST Einstein-ring (`EPL + Shear` + PSF-convolved Sersic host galaxy) modeling in `src/gravlens_rubin/einstein_ring.py` (`gravlens-rubin fit-einstein-rings`).
+
+1. **`SDSS J1335+0118` Sparse-Epoch Plateau:** With `N_A = N_B = 37` epochs and a `184.2 d` seasonal gap, `SDSS J1335+0118` hits the upper $\tau_{\mathrm{DRW}}$ bound and exhibits a flat likelihood plateau from `+56 d` to `+84 d`: the published 9-year COSMOGRAIL delay ($56.0 \pm 5.9\text{ d}$; Millon et al. 2020) sits only $\Delta\ln\mathcal{L} = -1.25$ (`M1`) / $-1.01$ (`M2`) below our *Gaia* peak (within $1.4\sigma$).
+2. **Pixel-Level HST Einstein-Ring Fits (`outputs/hst_astrometry/hst_einstein_ring_fits.csv`):** Using PSF resolution-element weighting ($1/\sqrt{A_{\mathrm{PSF}}}$) and `2 mas` *Gaia* astrometry, forward ray-tracing a lensed Sersic host directly onto PSF- and deflector-subtracted HST cutouts recovers exact physical parities and tight mass-light alignment on **`J0504-2446`** (`ACS/WFC F814W`, `RingSNR = 75.6`, $\theta_E = 1.117''$, $q_{\mathrm{mass}} = 0.450$, $\mathrm{PA}_{\mathrm{mass}} = 157.7^\circ$ vs. HST stellar disk $\mathrm{PA}_{\mathrm{light}} = 155.3^\circ$, `('SADDLE', 'MINIMUM')`, $\Delta\phi_{AB} = -0.4028$, shrinking the quadrupole floor from `18%` to `10%`), **`DES J0407-5006`** (`WFC3/F160W`, `RingSNR = 9.0`, $q_{\mathrm{mass}} = 0.720$, $\gamma_{\mathrm{ext}} = 0.097$, `('MINIMUM', 'SADDLE')`), and **`PS J2122-1621`** (`ACS/F814W`, `RingSNR = 24.6`, $q_{\mathrm{mass}} = 0.793$, $\gamma_{\mathrm{ext}} = 0.088$, `('MINIMUM', 'SADDLE')`).
+3. **Quantified $H_0$ Systematic Decomposition (SLACS $\mu_{\gamma'} \sim \mathcal{N}(2.02, 0.06^2)$ Prior):**
+
+| Configuration | Active Lenses | $H_0$ ($\text{km s}^{-1}\text{ Mpc}^{-1}$) | $\mu_{\gamma'}$ | Tension vs. Planck 2018 / SH0ES |
+|---|---:|---|---|---|
+| Baseline `v1.1.0` (*Gaia*-only) | `6` | $43.4^{+7.9}_{-8.3}$ | $2.001 \pm 0.059$ | `3.04σ` / `3.73σ` |
+| + Pixel-Level HST Einstein Rings (`J0504-2446`) | `6` | $44.9^{+7.7}_{-9.6}$ | $2.001 \pm 0.059$ | `2.91σ` / `3.61σ` |
+| + COSMOGRAIL `SDSS J1335+0118` ($56.0 \pm 5.9\text{ d}$) | `6` | $53.1^{+6.8}_{-6.5}$ | $2.006 \pm 0.059$ | `2.09σ` / `2.89σ` |
+| **Leave-One-Out Without `SDSS J1335+0118`** | **`5`** | **$57.8^{+8.5}_{-7.7}$** | **$2.006 \pm 0.058$** | **`1.12σ` / `1.78σ`** |
+
+This decomposition confirms that the `v1.1.0` low median is driven by the sparse-epoch *Gaia* delay plateau and unmodeled external shear on `SDSS J1335+0118` alone; the remaining 5-lens Southern sample sits within **`1.12σ`** of Planck 2018 ($67.4 \pm 0.5$) and **`1.78σ`** of SH0ES ($73.04 \pm 1.04$).
+
 
 
 
