@@ -18,6 +18,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from gravlens_rubin.config import GeminiConfig
+from gravlens_rubin.model_router import ModelRouter, ResolvedRoute
 
 STAMP_TRIAGE_QUESTIONS: dict[str, dict[str, Any]] = {
     "is_subtraction_artifact": {
@@ -119,8 +120,16 @@ def _deterministic_mock_embedding(png_bytes: bytes, dimensions: int) -> np.ndarr
 class StampEmbedder:
     """Embeds Rubin 30x30 composite stamp PNGs with gemini-embedding-2."""
 
-    def __init__(self, cfg: GeminiConfig, *, dry_run: bool | None = None) -> None:
+    def __init__(
+        self,
+        cfg: GeminiConfig,
+        *,
+        router: ModelRouter | None = None,
+        dry_run: bool | None = None,
+    ) -> None:
         self.cfg = cfg
+        self.router = router or ModelRouter()
+        self.route: ResolvedRoute = self.router.resolve("stamp_embedding")
         api_key = os.getenv("GEMINI_API_KEY")
         self.dry_run = (not bool(api_key)) if dry_run is None else dry_run
         self._client: Any = None
@@ -136,8 +145,9 @@ class StampEmbedder:
 
         from google.genai import types
 
+        model_name = self.route.model or self.cfg.embedding_model
         response = self._client.models.embed_content(
-            model=self.cfg.embedding_model,
+            model=model_name,
             contents=[
                 types.Part.from_bytes(
                     data=png_bytes,
@@ -156,8 +166,16 @@ class StampEmbedder:
 class StampDecisionTriager:
     """Runs calibrated multimodal stamp triage with gemini-decision-1 (v1beta Decisions API)."""
 
-    def __init__(self, cfg: GeminiConfig, *, dry_run: bool | None = None) -> None:
+    def __init__(
+        self,
+        cfg: GeminiConfig,
+        *,
+        router: ModelRouter | None = None,
+        dry_run: bool | None = None,
+    ) -> None:
         self.cfg = cfg
+        self.router = router or ModelRouter()
+        self.route: ResolvedRoute = self.router.resolve("stamp_triage")
         api_key = os.getenv("GEMINI_API_KEY")
         self.dry_run = (not bool(api_key)) if dry_run is None else dry_run
         self._client: Any = None
@@ -245,8 +263,9 @@ class StampDecisionTriager:
             return self._dry_run_triage(target_id, metadata)
 
         payload_input = self.build_request_input(png_bytes, metadata)
+        model_name = self.route.model or self.cfg.decision_model
         result = self._client.decisions.create(
-            model=self.cfg.decision_model,
+            model=model_name,
             input=payload_input,
             questions=STAMP_TRIAGE_QUESTIONS,
         )
@@ -278,10 +297,17 @@ class StampDecisionTriager:
 
 
 class CandidateDossierSynthesizer:
-    """Synthesizes concise Markdown candidate dossiers using gemini-4-hydrogen (Interactions API)."""
+    """Synthesizes concise Markdown candidate dossiers routed through ModelRouter (Interactions API)."""
 
-    def __init__(self, cfg: GeminiConfig, *, dry_run: bool | None = None) -> None:
+    def __init__(
+        self,
+        cfg: GeminiConfig,
+        *,
+        router: ModelRouter | None = None,
+        dry_run: bool | None = None,
+    ) -> None:
         self.cfg = cfg
+        self.router = router or ModelRouter()
         api_key = os.getenv("GEMINI_API_KEY")
         self.dry_run = (not bool(api_key)) if dry_run is None else dry_run
         self._client: Any = None
@@ -290,18 +316,33 @@ class CandidateDossierSynthesizer:
 
             self._client = genai.Client(http_options={"timeout": 30_000})
 
+    def resolve_route(
+        self,
+        *,
+        stage: str = "candidate_dossier",
+        escalate: bool = False,
+        tier_override: str | None = None,
+    ) -> ResolvedRoute:
+        """Return the concrete model route for this dossier synthesis call."""
+        return self.router.resolve(stage, tier_override=tier_override, escalate=escalate)
+
     def generate_dossier(
         self,
         candidate_summary: dict[str, Any],
         *,
         stamp_png_bytes: bytes | None = None,
+        stage: str = "candidate_dossier",
+        escalate: bool = False,
+        tier_override: str | None = None,
     ) -> str:
         """Draft a scientific vetting & spectroscopic follow-up dossier for a strong-lens candidate."""
+        route = self.resolve_route(stage=stage, escalate=escalate, tier_override=tier_override)
         if self.dry_run:
             has_img = stamp_png_bytes is not None
             return (
                 f"# Candidate Dossier (Dry Run): {candidate_summary.get('name') or candidate_summary.get('lens_source_id', 'unknown')}\n\n"
-                f"Set `GEMINI_API_KEY` in `.env` to generate a full `{self.cfg.dossier_model}` synthesis "
+                f"Set `GEMINI_API_KEY` in `.env` to generate a full `{route.model}` "
+                f"(tier=`{route.tier}`, stage=`{route.stage}`) synthesis "
                 f"(stamp_attached={has_img}).\n\n"
                 f"```json\n{json.dumps(candidate_summary, indent=2, sort_keys=True)}\n```\n"
             )
@@ -325,18 +366,18 @@ class CandidateDossierSynthesizer:
         else:
             interaction_input = prompt
 
-        fallback_models = list(
-            dict.fromkeys(
-                [self.cfg.dossier_model, "gemini-3.5-flash-lite", "gemini-4-neon", "gemini-4-carbon"]
-            )
-        )
+        gen_cfg: dict[str, Any] = {}
+        if route.thinking_level is not None:
+            gen_cfg["thinking_level"] = route.thinking_level
+
+        fallback_models = list(route.fallback_models) or [self.cfg.dossier_model]
         last_exc: Exception | None = None
         for model_name in fallback_models:
             try:
                 interaction = self._client.interactions.create(
                     model=model_name,
                     input=interaction_input,
-                    generation_config={"thinking_level": "low"},
+                    generation_config=gen_cfg or None,
                     store=False,
                     timeout=20.0,
                 )

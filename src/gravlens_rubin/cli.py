@@ -60,6 +60,7 @@ from gravlens_rubin.lens_mass import (
     fit_sie_shear_astrometry,
     infer_h0_from_delay,
 )
+from gravlens_rubin.model_router import ModelRouter
 from gravlens_rubin.physics_plots import (
     build_joint_gaia_rubin_lightcurve,
     build_multi_image_quad_lightcurve,
@@ -215,8 +216,9 @@ def smoke_test(
 
     # 5. Gemini embedding & calibrated decision triage (dry-run unless --live-gemini)
     dry_run = not live_gemini
-    embedder = StampEmbedder(cfg.gemini, dry_run=dry_run)
-    triager = StampDecisionTriager(cfg.gemini, dry_run=dry_run)
+    router = ModelRouter(cfg.model_router)
+    embedder = StampEmbedder(cfg.gemini, router=router, dry_run=dry_run)
+    triager = StampDecisionTriager(cfg.gemini, router=router, dry_run=dry_run)
 
     emb_lens = embedder.embed_png(lens_png)
     emb_art = embedder.embed_png(art_png)
@@ -875,8 +877,9 @@ def triage_stamps(
             npz = np.load(bp)
             bench_vecs = [npz[k] for k in npz.files]
 
-    embedder = StampEmbedder(cfg.gemini, dry_run=dry_run or None)
-    triager = StampDecisionTriager(cfg.gemini, dry_run=dry_run or None)
+    router = ModelRouter(cfg.model_router)
+    embedder = StampEmbedder(cfg.gemini, router=router, dry_run=dry_run or None)
+    triager = StampDecisionTriager(cfg.gemini, router=router, dry_run=dry_run or None)
 
     triage_rows: list[dict] = []
     embeddings: dict[str, np.ndarray] = {}
@@ -1002,9 +1005,12 @@ def build_dossiers(
     out_dir: Annotated[Path, typer.Option("--out-dir", help="Output Markdown dossier directory")] = Path(
         "outputs/dossiers"
     ),
+    tier: Annotated[
+        str | None, typer.Option("--tier", help="Optional model_router tier override (low/medium/high)")
+    ] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Offline dry-run without API calls")] = False,
 ) -> None:
-    """Synthesize multimodal spectroscopic follow-up dossiers using gemini-4-hydrogen."""
+    """Synthesize multimodal spectroscopic follow-up dossiers routed via model_router."""
     cfg = load_config(config)
     cfg.ensure_directories()
     mult_df = pd.read_parquet(cfg.resolve_path(multiplets))
@@ -1038,7 +1044,8 @@ def build_dossiers(
 
     target_out = cfg.resolve_path(out_dir)
     target_out.mkdir(parents=True, exist_ok=True)
-    synthesizer = CandidateDossierSynthesizer(cfg.gemini, dry_run=dry_run or None)
+    router = ModelRouter(cfg.model_router)
+    synthesizer = CandidateDossierSynthesizer(cfg.gemini, router=router, dry_run=dry_run or None)
 
     combined_sections: list[str] = []
     for lid in selected_ids:
@@ -1092,7 +1099,17 @@ def build_dossiers(
             "drw_fit": drw_summary or "awaiting_seasonal_epochs",
             "best_stamp_triage": best_triage,
         }
-        md = synthesizer.generate_dossier(payload, stamp_png_bytes=png_bytes)
+        stage = (
+            "escalation_dossier"
+            if str(best_triage.get("disposition", "")) == "ESCALATE_HUMAN_REVIEW"
+            else "candidate_dossier"
+        )
+        md = synthesizer.generate_dossier(
+            payload,
+            stamp_png_bytes=png_bytes,
+            stage=stage,
+            tier_override=tier,
+        )
         name_slug = str(clean_meta.get("name") or lid)
         header = f"## {name_slug} (`{lid}`)\n\n{md.strip()}\n"
         (target_out / f"{lid}_dossier.md").write_text(header, encoding="utf-8")
@@ -2426,6 +2443,24 @@ def infer_h0_hierarchy(
         f"/-{hier.h0_flat_median - hier.h0_flat_p16:.1f})[/bold green]"
     )
     console.print(f"[green]Saved posteriors -> {out_path} & figure -> {plot_path}[/green]")
+
+
+@app.command("show-model-routes")
+def show_model_routes(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+) -> None:
+    """Display the resolved stage-to-tier Gemini model_router table."""
+    cfg = load_config(config, load_env=False)
+    router = ModelRouter(cfg.model_router)
+    tbl = Table(title=f"Gemini model_router (max_tier={cfg.model_router.max_tier}, allow_fallback_upgrade={cfg.model_router.allow_fallback_upgrade})")
+    tbl.add_column("Stage", style="cyan")
+    tbl.add_column("Tier", style="magenta")
+    tbl.add_column("Model", style="green")
+    tbl.add_column("Thinking", style="yellow")
+    tbl.add_column("Fallback Chain")
+    for row in router.describe_routes():
+        tbl.add_row(row["stage"], row["tier"], row["model"], row["thinking_level"], row["fallbacks"])
+    console.print(tbl)
 
 
 @app.command("export-bq-sql")

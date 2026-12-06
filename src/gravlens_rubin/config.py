@@ -9,6 +9,8 @@ import yaml
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
+from gravlens_rubin.model_router import ModelRouterConfig
+
 
 class ProjectConfig(BaseModel):
     name: str = "gravlens-rubin-td"
@@ -97,6 +99,7 @@ class PipelineConfig(BaseModel):
     drw_model: DRWModelConfig = Field(default_factory=DRWModelConfig)
     stamps: StampsConfig = Field(default_factory=StampsConfig)
     gemini: GeminiConfig = Field(default_factory=GeminiConfig)
+    model_router: ModelRouterConfig = Field(default_factory=ModelRouterConfig)
     root_dir: Path = Field(default_factory=Path.cwd, exclude=True)
 
     def resolve_path(self, rel_or_abs: Path) -> Path:
@@ -144,5 +147,8 @@ def load_config(
         cfg.gaia.tap_sync_url = gaia_url
     if fink_url := os.getenv("FINK_LSST_API_URL"):
         cfg.rubin.fink_base_url = fink_url.rstrip("/")
+    if max_tier := (os.getenv("GRAVLENS_MAX_MODEL_TIER") or "").strip().lower():
+        if max_tier in ("low", "medium", "high"):
+            cfg.model_router.max_tier = max_tier  # type: ignore[assignment]
 
     return cfg

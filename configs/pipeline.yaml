@@ -88,3 +88,36 @@ gemini:
   artifact_reject_threshold: 0.70
   aligned_flicker_accept_threshold: 0.65
   min_decision_confidence: 0.60
+
+model_router:
+  # Automatic stage-to-tier routing so routine steps stay on low-cost/specialized tiers
+  enabled: true
+  # Ceiling across all generative tiers ("low", "medium", or "high"); override with GRAVLENS_MAX_MODEL_TIER
+  max_tier: "high"
+  # Prevent routine low-tier steps from silently upgrading to higher-tier quota on fallback
+  allow_fallback_upgrade: false
+  tiers:
+    embedding:
+      model: "gemini-embedding-2"
+      thinking_level: null
+    decision:
+      model: "gemini-decision-1"
+      thinking_level: null
+    low:
+      model: "gemini-3.5-flash-lite"
+      thinking_level: "minimal"
+    medium:
+      model: "gemini-4-neon"
+      thinking_level: "low"
+    high:
+      model: "gemini-4-carbon"
+      thinking_level: "medium"
+  fallback_order: ["low", "medium", "high"]
+  # Override any individual stage via GRAVLENS_MODEL_TIER_<STAGE> (e.g. GRAVLENS_MODEL_TIER_CANDIDATE_DOSSIER=medium)
+  stage_routes:
+    stamp_embedding: "embedding"
+    stamp_triage: "decision"
+    routine_summary: "low"
+    candidate_dossier: "low"
+    escalation_dossier: "medium"
+    cosmology_synthesis: "high"
