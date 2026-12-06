@@ -63,7 +63,7 @@ Explore the project in depth through the companion pages below:
 
 | Document | What You Will Find |
 | :--- | :--- |
-| [**Research Note (PDF)**](paper/main.pdf) ([LaTeX Source](paper/main.tex)) | Publication-formatted research note with all 7 figures, Table 1, equations, and audited references. |
+| [**Research Note (PDF)**](paper/main.pdf) ([LaTeX Source](paper/main.tex) \| [Overleaf / arXiv Bundle](paper/overleaf_bundle.zip)) | Publication-formatted research note with all 7 full-width figures, Table 1, 6 HST quad models, equations, and audited references. |
 | [**Problem Statement & Literature Review**](docs/PROBLEM_AND_LITERATURE.md) | Why time-delay cosmography matters for the Hubble tension, historical bottlenecks, and full literature context. |
 | [**Approach & Pipeline Architecture**](docs/APPROACH.md) | Step-by-step engineering walkthrough: *Gaia* TAP filtering, `JAX`/`tinygp` delay engine, `EPL + Shear`, HST cutouts, `model_router`, and `watch-rubin`. |
 | [**Astrophysics & Statistical Methodology**](docs/SCIENCE.md) | Fermat potential, mass-sheet and radial-slope degeneracies, centroid error propagation, microlensing kernels, DCR, and hierarchical Bayesian $H_0$ equations. |
@@ -110,3 +110,8 @@ This repository follows the generative-AI disclosure policies of **The Open Jour
 * **Optional Triage Only:** Optional multimodal cutout triage (`gemini-embedding-2`, `gemini-decision-1`) and routine watchlist summaries are governed by `model_router.py` and are never used to compute time delays, lens mass models, or cosmological parameters.
 * **Verification:** All **35/35 automated `pytest` tests** pass offline, and all **17/17 references** (`30` attributed claims against `15` full-text PDFs) in [`paper/references.bib`](paper/references.bib) were audited to catch metadata discrepancies and prevent fabricated citations.
 * **Research & Writing Assistance:** This work was conducted with assistance from Google Antigravity powered by Google Gemini models for pipeline software engineering, analysis scripts, documentation, and manuscript drafting; the author reviewed, edited, and takes full responsibility for all code, results, figures, and text.
+
+### Citation & License
+
+* **Citation:** See [`CITATION.cff`](CITATION.cff) for structured citation metadata (GitHub displays a **"Cite this repository"** button automatically).
+* **License:** Pipeline code (`src/`, `tests/`) is released under the MIT License ([`LICENSE`](LICENSE)); documentation, catalogs, and manuscript figures are released under CC-BY-4.0.

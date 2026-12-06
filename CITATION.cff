@@ -1,59 +1,21 @@
 cff-version: 1.2.0
-title: "Confirming Strongly Lensed Quasars & Time Delays (GravLens DR4 + Rubin Alerts)"
-message: "If you use this software, methodology, or candidate catalog in your research, please cite it as below."
+message: "If you use this pipeline, catalog, or research note, please cite it as below."
+title: "Blind Strong-Lens Time Delays, New Southern Candidates, and Hierarchical H0 Cosmography from Public Gaia DR4, Rubin LSST, DESI Legacy DR10, and HST Data"
 type: software
 authors:
-  - family-names: Wilson
-    given-names: David
+  - family-names: "Wilson"
+    given-names: "David"
+version: "1.0.0"
+date-released: "2026-12-06"
+url: "https://github.com/thedavidwilson/gravlens-rubin-td"
 repository-code: "https://github.com/thedavidwilson/gravlens-rubin-td"
 license: MIT
-version: "0.1.0"
-date-released: "2026-12-04"
 keywords:
-  - gravitational lensing
-  - quasars
+  - strong gravitational lensing
   - time-delay cosmography
+  - Hubble constant
   - Gaia DR4
   - Vera C. Rubin Observatory
   - LSST
-  - JAX
-  - tinygp
-  - Gemini API
-references:
-  - type: article
-    title: "Gaia Data Release 4: A catalogue of sources around quasars to search for strongly lensed quasars"
-    authors:
-      - family-names: Galluccio
-        given-names: L.
-      - family-names: Delchambre
-        given-names: L.
-    year: 2026
-    identifiers:
-      - type: other
-        value: "arXiv:2612.05683v1"
-  - type: article
-    title: "Detection of Differential Chromatic Refraction with LSST Camera data"
-    authors:
-      - family-names: Temple
-        given-names: Matthew J.
-      - family-names: Lister
-        given-names: Phoebe N.
-    year: 2026
-    doi: "10.1093/mnras/stag2112"
-  - type: article
-    title: "QUELLS: Detecting Strong-Lensing Echoes in Unresolved Quasar Light Curves"
-    authors:
-      - family-names: Laguna-Miralles
-        given-names: Julia
-      - family-names: Belokurov
-        given-names: Vasily
-      - family-names: Cranmer
-        given-names: Miles
-      - family-names: Price
-        given-names: Jacob
-      - family-names: Koposov
-        given-names: Sergey E.
-    year: 2026
-    identifiers:
-      - type: other
-        value: "arXiv:2611.38153v1"
+  - DESI Legacy Survey DR10
+  - Hubble Space Telescope
