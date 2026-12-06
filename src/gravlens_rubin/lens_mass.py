@@ -693,6 +693,10 @@ def fit_epl_shear_astrometry(
     astrometric_sigma_arcsec: float = 0.005,
     lens_pos_prior_arcsec: tuple[float, float] | None = None,
     lens_pos_sigma_arcsec: float = 0.06,
+    lens_q_prior: float | None = None,
+    lens_q_sigma: float = 0.12,
+    lens_pa_prior_deg: float | None = None,
+    lens_pa_sigma_deg: float = 18.0,
     warm_start_params: EPLLensParameters | None = None,
     kappa_ext: float = 0.0,
     z_lens: float | None = None,
@@ -741,7 +745,12 @@ def fit_epl_shear_astrometry(
 
     # Base vector: [theta_E, q, phi_rad, gamma1, gamma2, xd, yd] (+ [gamma_slope] if free_gamma)
     max_sh = 0.12 if n_img == 2 else 0.34
-    min_q = 0.55 if n_img == 2 else 0.35
+    has_q_prior = lens_q_prior is not None and np.isfinite(lens_q_prior)
+    has_pa_prior = lens_pa_prior_deg is not None and np.isfinite(lens_pa_prior_deg)
+    # Total mass halos are slightly rounder than stellar light (SLACS/TDCOSMO: q_mass ~ 0.25 + 0.75 * q_light)
+    q_target = float(np.clip(0.25 + 0.75 * float(lens_q_prior), 0.42, 0.98)) if has_q_prior else None
+    pa_target_rad = float(np.deg2rad(float(lens_pa_prior_deg) % 180.0)) if has_pa_prior else None
+    min_q = (0.38 if has_q_prior else 0.55) if n_img == 2 else 0.35
     lb_list = [0.20 * te_init, min_q, -2.0 * np.pi, -max_sh, -max_sh, xd0 - 0.85, yd0 - 0.85]
     ub_list = [2.40 * te_init, 0.995, 2.0 * np.pi, max_sh, max_sh, xd0 + 0.85, yd0 + 0.85]
     if free_gamma:
@@ -802,7 +811,15 @@ def fit_epl_shear_astrometry(
         lens_res = np.array([(xd - xd0) / sigma_d, (yd - yd0) / sigma_d], dtype=np.float64)
 
         if n_img == 2:
-            reg_res = np.array([(1.0 - q) / 0.16, g1 / 0.04, g2 / 0.04], dtype=np.float64)
+            if q_target is not None:
+                reg_parts = [(q - q_target) / max(float(lens_q_sigma), 0.03), g1 / 0.06, g2 / 0.06]
+            else:
+                reg_parts = [(1.0 - q) / 0.16, g1 / 0.04, g2 / 0.04]
+            if pa_target_rad is not None:
+                # 180-deg periodic PA alignment prior: sin(phi - phi_light) / sin(sigma_PA)
+                pa_sig_sin = max(float(np.sin(np.deg2rad(float(lens_pa_sigma_deg)))), 0.10)
+                reg_parts.append(float(np.sin(phi_rad - pa_target_rad)) / pa_sig_sin)
+            reg_res = np.array(reg_parts, dtype=np.float64)
         elif n_img == 3:
             reg_res = np.array([(1.0 - q) / 0.28, g1 / 0.09, g2 / 0.09], dtype=np.float64)
         else:
@@ -876,8 +893,12 @@ def fit_epl_shear_astrometry(
         best_cost = float(res.cost)
         best_u = res.x.copy()
     else:
-        pa_starts = (25.0, 115.0) if n_img == 2 else (15.0, 60.0, 105.0, 150.0)
-        q_starts = (0.85,) if n_img == 2 else (0.68, 0.86)
+        if n_img == 2 and pa_target_rad is not None:
+            pa0 = float(np.rad2deg(pa_target_rad) % 180.0)
+            pa_starts = (pa0, (pa0 + 90.0) % 180.0)
+        else:
+            pa_starts = (25.0, 115.0) if n_img == 2 else (15.0, 60.0, 105.0, 150.0)
+        q_starts = ((q_target,) if (n_img == 2 and q_target is not None) else ((0.85,) if n_img == 2 else (0.68, 0.86)))
         sh_starts = ((0.0, 0.0),) if n_img == 2 else ((0.0, 0.0), (0.04, -0.03), (-0.04, 0.03))
 
         for pa_deg_start in pa_starts:
@@ -966,6 +987,10 @@ def build_epl_fermat_slope_curve(
     astrometric_sigma_arcsec: float = 0.005,
     lens_pos_prior_arcsec: tuple[float, float] | None = None,
     lens_pos_sigma_arcsec: float = 0.06,
+    lens_q_prior: float | None = None,
+    lens_q_sigma: float = 0.12,
+    lens_pa_prior_deg: float | None = None,
+    lens_pa_sigma_deg: float = 18.0,
 ) -> dict[str, np.ndarray]:
     """Evaluate zero-kappa_ext Fermat differences Delta phi_{AX}(gamma') and chi^2 across a slope grid."""
     g_arr = np.asarray(gamma_grid, dtype=np.float64)
@@ -986,6 +1011,10 @@ def build_epl_fermat_slope_curve(
         astrometric_sigma_arcsec=astrometric_sigma_arcsec,
         lens_pos_prior_arcsec=lens_pos_prior_arcsec,
         lens_pos_sigma_arcsec=lens_pos_sigma_arcsec,
+        lens_q_prior=lens_q_prior,
+        lens_q_sigma=lens_q_sigma,
+        lens_pa_prior_deg=lens_pa_prior_deg,
+        lens_pa_sigma_deg=lens_pa_sigma_deg,
         kappa_ext=0.0,
     )
 
@@ -1010,6 +1039,10 @@ def build_epl_fermat_slope_curve(
             astrometric_sigma_arcsec=astrometric_sigma_arcsec,
             lens_pos_prior_arcsec=lens_pos_prior_arcsec,
             lens_pos_sigma_arcsec=lens_pos_sigma_arcsec,
+            lens_q_prior=lens_q_prior,
+            lens_q_sigma=lens_q_sigma,
+            lens_pa_prior_deg=lens_pa_prior_deg,
+            lens_pa_sigma_deg=lens_pa_sigma_deg,
             warm_start_params=prev_up,
             kappa_ext=0.0,
         )
@@ -1027,6 +1060,10 @@ def build_epl_fermat_slope_curve(
             astrometric_sigma_arcsec=astrometric_sigma_arcsec,
             lens_pos_prior_arcsec=lens_pos_prior_arcsec,
             lens_pos_sigma_arcsec=lens_pos_sigma_arcsec,
+            lens_q_prior=lens_q_prior,
+            lens_q_sigma=lens_q_sigma,
+            lens_pa_prior_deg=lens_pa_prior_deg,
+            lens_pa_sigma_deg=lens_pa_sigma_deg,
             warm_start_params=prev_dn,
             kappa_ext=0.0,
         )

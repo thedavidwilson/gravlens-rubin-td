@@ -303,3 +303,75 @@ def test_hierarchical_h0_recovery_on_synthetic_quad_and_double() -> None:
     # EPL + kappa_ext recovers true H0 = 71.0 within 1.5 sigma, whereas naive SIE (kappa_ext=0) is biased upward
     assert abs(res.h0_slacs_median - true_h0) < 4.0
     assert res.h0_sie_nokappa_median > res.h0_slacs_median + 3.0
+
+
+def test_hst_ellipticity_prior_and_double_quadrupole_systematic_floor() -> None:
+    """Verify HST (q_light, PA) prior shifts double-lens mass axis ratio and broadens 2-image H0 variance."""
+    true_p = EPLLensParameters(
+        theta_e_arcsec=0.92,
+        axis_ratio_q=0.62,
+        pa_deg_eon=65.0,
+        gamma_slope=2.0,
+        gamma1=0.0,
+        gamma2=0.0,
+        lens_x_arcsec=0.0,
+        lens_y_arcsec=0.0,
+        source_x_arcsec=0.34,
+        source_y_arcsec=0.08,
+        kappa_ext=0.0,
+    )
+    xd, yd = _find_synthetic_epl_images(true_p, max_images=2)
+    assert len(xd) == 2
+
+    fit_circ = fit_epl_shear_astrometry(
+        xd,
+        yd,
+        image_labels=("A", "B"),
+        gamma_slope=2.0,
+        lens_pos_prior_arcsec=(0.0, 0.0),
+        lens_pos_sigma_arcsec=0.02,
+    )
+    fit_hst = fit_epl_shear_astrometry(
+        xd,
+        yd,
+        image_labels=("A", "B"),
+        gamma_slope=2.0,
+        lens_pos_prior_arcsec=(0.0, 0.0),
+        lens_pos_sigma_arcsec=0.02,
+        lens_q_prior=0.45,
+        lens_pa_prior_deg=65.0,
+    )
+    assert fit_hst.astrometric_rms_mas < 1.5
+    # HST elliptical light prior pulls mass axis ratio q lower than the circular-default prior
+    assert fit_hst.params.axis_ratio_q < fit_circ.params.axis_ratio_q - 0.08
+
+    phi_true = evaluate_epl_fermat_potential(xd, yd, true_p)
+    ddt70 = time_delay_distance_mpc(0.55, 1.55, h0=70.0)
+    dt_ab = float(fermat_diff_to_days(phi_true[1] - phi_true[0], ddt70))
+
+    base_kw = dict(
+        lens_source_id=77,
+        name="HST_DBL",
+        known_label="HST_DBL",
+        image_labels=("A", "B"),
+        image_x_arcsec=xd,
+        image_y_arcsec=yd,
+        image_fluxes=None,
+        lens_pos_prior_arcsec=(0.0, 0.0),
+        lens_pos_sigma_arcsec=0.02,
+        z_lens=0.55,
+        z_lens_sigma=0.002,
+        z_source=1.55,
+        z_source_sigma=0.002,
+        measured_delays_vs_a_days={"AB": dt_ab},
+        measured_delay_errs_days={"AB": 1.0},
+        kappa_ext_mean=0.0,
+        kappa_ext_sigma=0.02,
+        lens_q_light=0.45,
+        lens_pa_deg_eon=65.0,
+    )
+    res_zero = run_hierarchical_h0_inference([LensCosmologyInput(**base_kw, quadrupole_sys_frac=0.0)], gamma_steps=9, mu_gamma_steps=11)
+    res_sys = run_hierarchical_h0_inference([LensCosmologyInput(**base_kw, quadrupole_sys_frac=0.16)], gamma_steps=9, mu_gamma_steps=11)
+    width_zero = res_zero.h0_slacs_p84 - res_zero.h0_slacs_p16
+    width_sys = res_sys.h0_slacs_p84 - res_sys.h0_slacs_p16
+    assert width_sys > width_zero + 3.0

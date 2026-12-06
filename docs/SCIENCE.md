@@ -45,7 +45,7 @@ For a two-image double with radial distances $r_A$ and $r_B$ from the lensing ga
 
 $$\delta(\Delta\phi_{AB}) \approx \theta_{AB}\,\sigma_{\mathrm{cen}}$$
 
-Ground-based optical cutouts with $1''$ seeing often suffer $\sigma_{\mathrm{cen}} \sim 0.05''\text{–}0.10''$, inflating the per-lens $H_0$ error budget. Space-based near-infrared imaging breaks this bottleneck: in `PS J2244-0550`, PSF subtraction on public *HST* `WFC3/IR F160W` data (Program 17455) detects the deflector at **`+83.7σ`** with $r_A = 0.591''$, $r_B = 0.443''$, reducing astrometric error to a sub-dominant term and promoting the system cleanly into our hierarchical $H_0$ sample.
+Ground-based optical cutouts with $1''$ seeing often suffer $\sigma_{\mathrm{cen}} \sim 0.05''\text{–}0.10''$, inflating the per-lens $H_0$ error budget. Space-based imaging breaks this bottleneck across `8` of our `11` active lenses (`0.020''–0.052''` Hubble centroids, including `+83.7σ` in `PS J2244-0550` and `+230.8σ` in newly confirmed `Dossier #11`). Once 2-image centroid errors fall below `0.03''`, unconstrained 2D lens ellipticity and external shear become the dominant error term; `lens_mass.py` and `cosmology.py` therefore incorporate measured HST light-profile ellipticities ($q_{\mathrm{mass}} \approx 0.25 + 0.75\,q_{\mathrm{light}} \pm 0.12$, $\mathrm{PA}_{\mathrm{mass}} = \mathrm{PA}_{\mathrm{light}} \pm 18^\circ$) alongside a physically calibrated 2-image quadrupole variance floor (`12%` for HST early-type doubles, `16%` for ground-only doubles, `18%` for spiral-disk `J0504-2446`, and `0%` for 4-image quads).
 
 ---
 

@@ -45,6 +45,9 @@ class LensCosmologyInput:
     kappa_ext_sigma: float
     in_h0_hierarchy: bool = True
     exclusion_reason: str = ""
+    lens_q_light: float | None = None
+    lens_pa_deg_eon: float | None = None
+    quadrupole_sys_frac: float | None = None
 
 
 @dataclass(frozen=True)
@@ -210,6 +213,8 @@ def evaluate_lens_likelihood_surface(
         image_fluxes=lens.image_fluxes,
         lens_pos_prior_arcsec=lens.lens_pos_prior_arcsec,
         lens_pos_sigma_arcsec=lens.lens_pos_sigma_arcsec,
+        lens_q_prior=lens.lens_q_light,
+        lens_pa_prior_deg=lens.lens_pa_deg_eon,
     )
 
     iso_idx = int(np.argmin(np.abs(gamma_grid - 2.0)))
@@ -249,10 +254,15 @@ def evaluate_lens_likelihood_surface(
     # tau0_hqgm shape: (H, Q, G, M)
     tau0_hqgm = h0_scale * dt70_qgm[None, :, :, :]
 
-    # For 2-image doubles, the lens centroid along A-B is not overconstrained by 4 images, so a ground-based
-    # deflector centroid uncertainty sigma_d induces an exact Fermat error delta(Delta phi_AB) = theta_AB * sigma_d
-    # (Kochanek 2002; Birrer+2020), entering identically as a fractional radial scale variance alongside sigma_kappa!
+    # For 2-image doubles, the lens centroid along A-B and 2D quadrupole (ellipticity + external shear)
+    # are not overconstrained by 4 images, so:
+    # 1. Deflector centroid uncertainty sigma_d induces delta(Delta phi_AB) = theta_AB * sigma_d (Kochanek 2002).
+    # 2. Unconstrained 2D ellipticity/shear without pixel-level Einstein-ring modeling adds an irreducible
+    #    fractional quadrupole variance (Witt, Mao & Keeton 2000; Kochanek 2002): ~12% when HST light-profile
+    #    (q_light, PA) is measured on an early-type deflector, ~16% for ground-only doubles, or a custom
+    #    quadrupole_sys_frac (e.g. 0.18 for inclined spiral-disk hosts), vs. 0% for 3/4-image quads.
     frac_lens_astrom = 0.0
+    frac_quadrupole = 0.0
     if len(lens.image_x_arcsec) == 2:
         sep_ab = float(
             np.hypot(
@@ -262,7 +272,12 @@ def evaluate_lens_likelihood_surface(
         )
         dphi_iso_abs = max(float(np.max(np.abs(dphi_gm[iso_idx]))), 0.05)
         frac_lens_astrom = float((sep_ab * float(lens.lens_pos_sigma_arcsec)) / dphi_iso_abs)
-    eff_scale_sigma = float(np.hypot(lens.kappa_ext_sigma, frac_lens_astrom))
+        if lens.quadrupole_sys_frac is not None and np.isfinite(lens.quadrupole_sys_frac):
+            frac_quadrupole = float(max(lens.quadrupole_sys_frac, 0.0))
+        else:
+            has_hst_morph = lens.lens_q_light is not None and np.isfinite(lens.lens_q_light)
+            frac_quadrupole = 0.12 if has_hst_morph else 0.16
+    eff_scale_sigma = float(np.sqrt(lens.kappa_ext_sigma**2 + frac_lens_astrom**2 + frac_quadrupole**2))
 
     ll_hqg = _rank1_kappa_marginal_loglike(
         dt_obs,

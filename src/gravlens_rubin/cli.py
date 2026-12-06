@@ -2271,6 +2271,12 @@ def infer_h0_hierarchy(
         env_e = env_map[lid]
         in_hier = str(getattr(row, "in_h0_hierarchy", "True")).strip().lower() in ("true", "1", "yes")
         excl_str = "" if pd.isna(getattr(row, "exclusion_reason", np.nan)) else str(row.exclusion_reason)
+        raw_ql = getattr(row, "lens_q_light", np.nan)
+        raw_pa = getattr(row, "lens_pa_deg_eon", np.nan)
+        raw_qf = getattr(row, "quadrupole_sys_frac", np.nan)
+        q_light_val = float(raw_ql) if pd.notna(raw_ql) else None
+        pa_light_val = float(raw_pa) if pd.notna(raw_pa) else None
+        quad_sys_val = float(raw_qf) if pd.notna(raw_qf) else None
 
         lens_inp = LensCosmologyInput(
             lens_source_id=lid,
@@ -2292,6 +2298,9 @@ def infer_h0_hierarchy(
             kappa_ext_sigma=env_e.kappa_ext_sigma,
             in_h0_hierarchy=in_hier,
             exclusion_reason=excl_str,
+            lens_q_light=q_light_val,
+            lens_pa_deg_eon=pa_light_val,
+            quadrupole_sys_frac=quad_sys_val,
         )
         lens_inputs.append(lens_inp)
 
@@ -2305,6 +2314,8 @@ def infer_h0_hierarchy(
                 image_fluxes=ordered["g_flux"].to_numpy(dtype=float),
                 lens_pos_prior_arcsec=lens_prior,
                 lens_pos_sigma_arcsec=float(row.lens_pos_sigma_arcsec),
+                lens_q_prior=q_light_val,
+                lens_pa_prior_deg=pa_light_val,
             )
             h0_no_k = np.array(
                 [

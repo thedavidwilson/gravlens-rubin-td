@@ -610,6 +610,15 @@ To test promoting our newly Hubble-confirmed lens **`J0557-2959 (Dossier #11)`**
 * **12-Lens Sensitivity Result:** Including `J0557-2959` as an active 12th lens shifts the hierarchical posterior from $49.8^{+6.7}_{-6.0}$ to $47.5^{+6.6}_{-6.0}\text{ km s}^{-1}\text{ Mpc}^{-1}$ ($\mu_{\gamma'} = 1.92 \pm 0.05$), with `J0557-2959` itself returning $H_0 = 37.1^{+15.2}$ (`SIE, κ=0` hitting the $30\text{ km s}^{-1}\text{ Mpc}^{-1}$ lower grid boundary).
 * **Physical Interpretation & Audit Classification:** At $z_d = 0.93, z_s = 1.661$, the Hubble-measured `0.795''` geometry ($r_A = 0.495''$, $r_B = 0.300''$) predicts an isothermal Fermat delay of `~19–25 d` at $H_0 = 70$, roughly `3–4×` shorter than our blind `+82.2 ± 4.6 d` delay from `22` sparse Gaia `B`-image transits. This points either to a very high deflector redshift ($z_d > 1.1$, close to $z_s$) or a sparse-sampling seasonal alias of the true `~20–25 d` delay. We therefore retain `J0557-2959` in `configs/time_delay_cosmology_manifest.csv` (`18` total lenses) under `audit` status pending spectroscopic $z_d, z_s$ and dense Rubin Year-1 cadence.
 
+### 13.4 HST Deflector Ellipticity (`q_light`, `PA`) & 2-Image Quadrupole Systematic Prior
+
+Measuring sky-aligned elliptical Gaussian light profiles on our 7 PSF-subtracted Hubble cutouts (`outputs/hst_astrometry/hst_deflector_morphology.csv`) directly confirms strong ellipticity in the two doubles that pulled lowest under a circular prior: `DES J0407-5006` (`q_light = 0.411`, `PA = 63.9°`), `J0504-2446` (`q_light = 0.508`, `PA = 154.7°`, inclined spiral disk), and `J1233-0227` (`q_light = 0.519`, `PA = 60.6°`), contrasted with nearly circular `PS J2122-1621` (`q_light = 0.971`, `PA = 54.6°`), `2M1134-2103` (`0.833`, `43.8°`), `GraL J2103-0850` (`0.861`, `152.2°`), and `Dossier #11` (`0.637`, `84.6°`).
+
+Incorporating a light-traces-mass total ellipticity prior ($q_{\mathrm{mass}} \approx 0.25 + 0.75\,q_{\mathrm{light}} \pm 0.12$, $\mathrm{PA}_{\mathrm{mass}} = \mathrm{PA}_{\mathrm{light}} \pm 18^\circ$) in `src/gravlens_rubin/lens_mass.py` together with a physically calibrated 2-image quadrupole/shear systematic floor (`12%` for HST early-type doubles, `16%` for ground-only doubles, `18%` for spiral-disk `J0504-2446`, and `0%` for 4-image quads) in `src/gravlens_rubin/cosmology.py` shifts the 11-lens (13-delay) hierarchical posterior to:
+
+* **SLACS $\mu_{\gamma'}$ Prior:** $H_0 = \mathbf{52.2^{+7.7}_{-6.8}\text{ km s}^{-1}\text{ Mpc}^{-1}}$, $\mu_{\gamma'} = \mathbf{1.92 \pm 0.05}$ (`1.97σ` from Planck 2018; `DES J0407-5006` moves to `49.9 +11.0`, `J1206-2543` to `65.2 +24.4`, `PS J2122-1621` at `66.0 +33.0`, and quad `2M1134-2103` at `77.5 +23.4/-22.4`).
+* **Flat $\mu_{\gamma'}$ Prior:** $H_0 = \mathbf{48.3^{+7.1}_{-6.3}\text{ km s}^{-1}\text{ Mpc}^{-1}}$, $\mu_{\gamma'} = \mathbf{1.83 \pm 0.04}$.
+
 
 
 
