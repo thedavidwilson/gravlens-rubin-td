@@ -273,18 +273,22 @@ def _estimate_curvature_uncertainty(
     profile_ll: np.ndarray,
     best_delay: float,
 ) -> float:
-    """Estimate 1-sigma delay uncertainty from local curvature (or FWHM fallback) of profile logL."""
+    """Estimate 1-sigma delay uncertainty taking the envelope of local curvature and Wilks profile widths."""
+    estimates: list[float] = []
     idx = int(np.argmin(np.abs(delay_grid - best_delay)))
     if 0 < idx < len(delay_grid) - 1:
         dt = float(delay_grid[idx + 1] - delay_grid[idx])
         second_deriv = (profile_ll[idx + 1] - 2.0 * profile_ll[idx] + profile_ll[idx - 1]) / (dt**2)
         if second_deriv < -1e-6:
-            return float(np.sqrt(-1.0 / second_deriv))
-    # Fallback: half-width where logL drops by 0.5
-    above = delay_grid[profile_ll >= float(np.max(profile_ll)) - 0.5]
-    if len(above) >= 2:
-        return float(max(0.5 * (above[-1] - above[0]), 0.5))
-    return float("nan")
+            estimates.append(float(np.sqrt(-1.0 / second_deriv)))
+    peak_ll = float(np.max(profile_ll))
+    above_1sig = delay_grid[profile_ll >= peak_ll - 0.5]
+    if len(above_1sig) >= 2:
+        estimates.append(float(max(0.5 * (above_1sig[-1] - above_1sig[0]), 0.5)))
+    above_2sig = delay_grid[profile_ll >= peak_ll - 2.0]
+    if len(above_2sig) >= 2:
+        estimates.append(float(max(0.25 * (above_2sig[-1] - above_2sig[0]), 0.5)))
+    return float(max(estimates)) if estimates else float("nan")
 
 
 def clean_and_bin_lightcurve(
@@ -1129,3 +1133,567 @@ def simulate_lensed_multiband_lightcurve(
         )
 
     return pd.DataFrame(resolved_rows), pd.DataFrame(blended_rows)
+
+
+class MultiImageMicrolensedDRWKernel(kernels.Kernel):
+    """Simultaneous N-image (A, B, C, D, ...) multi-band DRW + per-image Matérn-5/2 microlensing GP kernel.
+
+    Enforces exact multi-image delay closure `Delta t_{XY} = Delta t_{AY} - Delta t_{AX}` via `t_eff = t - delays[c]`
+    while allowing each non-reference image `c >= 1` its own differential Matérn-5/2 caustic variance `sigma_micro[c]^2`
+    with shared stellar crossing timescale `tau_micro`. Setting `coupled=False` yields the exact N-image uncoupled null H0.
+    """
+
+    tau: jax.Array
+    band_amps: jax.Array
+    comp_ratios: jax.Array
+    comp_delays: jax.Array
+    comp_sigma_micro: jax.Array
+    tau_micro: jax.Array
+    coupled: bool
+
+    def __init__(
+        self,
+        tau: jax.Array,
+        band_amps: jax.Array,
+        comp_ratios: jax.Array,
+        comp_delays: jax.Array,
+        comp_sigma_micro: jax.Array,
+        tau_micro: jax.Array,
+        *,
+        coupled: bool = True,
+    ) -> None:
+        self.tau = tau
+        self.band_amps = band_amps
+        self.comp_ratios = comp_ratios
+        self.comp_delays = comp_delays
+        self.comp_sigma_micro = comp_sigma_micro
+        self.tau_micro = tau_micro
+        self.coupled = coupled
+
+    def evaluate(
+        self,
+        X1: tuple[jax.Array, jax.Array, jax.Array],
+        X2: tuple[jax.Array, jax.Array, jax.Array],
+    ) -> jax.Array:
+        t1, c1, b1 = X1
+        t2, c2, b2 = X2
+        a1 = self.band_amps[b1]
+        a2 = self.band_amps[b2]
+        s1 = a1 * self.comp_ratios[c1]
+        s2 = a2 * self.comp_ratios[c2]
+
+        if self.coupled:
+            t1_eff = t1 - self.comp_delays[c1]
+            t2_eff = t2 - self.comp_delays[c2]
+            k_int = s1 * s2 * jnp.exp(-jnp.abs(t1_eff - t2_eff) / self.tau)
+        else:
+            same_comp = jnp.where(c1 == c2, 1.0, 0.0)
+            k_int = same_comp * s1 * s2 * jnp.exp(-jnp.abs(t1 - t2) / self.tau)
+
+        same_non_ref = jnp.where((c1 == c2) & (c1 >= 1), 1.0, 0.0)
+        sig_m = self.comp_sigma_micro[c1]
+        r_mat = jnp.sqrt(5.0) * jnp.abs(t1 - t2) / self.tau_micro
+        k_micro = (
+            same_non_ref
+            * (sig_m**2)
+            * a1
+            * a2
+            * (1.0 + r_mat + (r_mat**2) / 3.0)
+            * jnp.exp(-r_mat)
+        )
+        return k_int + k_micro
+
+
+@dataclass(frozen=True)
+class MultiImageQuadFitResult:
+    """Simultaneous N-image (3- or 4-image quad/triple) coupled DRW + microlensing GP fit."""
+
+    best_model: str
+    image_labels: tuple[str, ...]
+    delays_vs_a_days: dict[str, float]
+    delay_errs_vs_a_days: dict[str, float]
+    flux_ratios_vs_a: dict[str, float]
+    sigma_micro_by_image: dict[str, float]
+    tau_days: float
+    tau_micro_days: float
+    band_amplitudes: dict[str, float]
+    log_likelihood_lensed: float
+    log_likelihood_null: float
+    delta_log_likelihood: float
+    delta_bic: float
+    static_delta_bic: float
+    micro_delta_bic: float
+    n_epochs_by_image: dict[str, int]
+    delay_grid: np.ndarray
+    conditional_profile_ll: dict[str, np.ndarray]
+    is_interior_optimum: bool
+
+
+def _build_multi_image_design_matrix(
+    t_norm: np.ndarray,
+    comp_idx: np.ndarray,
+    band_idx: np.ndarray,
+    n_comps: int,
+    n_bands: int,
+    *,
+    microlensing_poly_order: int = 1,
+) -> np.ndarray:
+    """Construct GLS design matrix: per-(component, band) offsets + optional polynomial drift on c >= 1."""
+    cols: list[np.ndarray] = []
+    for c in range(n_comps):
+        for b in range(n_bands):
+            mask_cb = (comp_idx == c) & (band_idx == b)
+            if np.any(mask_cb):
+                cols.append(mask_cb.astype(np.float64))
+                if c >= 1:
+                    for p in range(1, microlensing_poly_order + 1):
+                        cols.append(np.where(mask_cb, t_norm**p, 0.0))
+    if not cols:
+        return np.ones((len(t_norm), 1), dtype=np.float64)
+    return np.column_stack(cols)
+
+
+def _compute_multi_image_band_scales(
+    y_raw: np.ndarray,
+    y_err_raw: np.ndarray,
+    comp_idx_np: np.ndarray,
+    band_idx_np: np.ndarray,
+    n_comps: int,
+    n_bands: int,
+) -> np.ndarray:
+    """Compute shared per-band normalization across all N lensed images."""
+    scales = np.ones(n_bands, dtype=np.float64)
+    for b in range(n_bands):
+        b_mask = band_idx_np == b
+        if not np.any(b_mask):
+            continue
+        resids: list[np.ndarray] = []
+        for c in range(n_comps):
+            cb_mask = b_mask & (comp_idx_np == c)
+            if np.any(cb_mask):
+                vals = y_raw[cb_mask]
+                resids.append(vals - float(np.median(vals)))
+        r_all = np.concatenate(resids) if resids else y_raw[b_mask]
+        disp = float(np.std(r_all)) if len(r_all) >= 2 else 0.0
+        err_med = float(np.median(y_err_raw[b_mask]))
+        scales[b] = max(disp, err_med, 1e-6)
+    return scales
+
+
+def _top_interior_peaks(grid: np.ndarray, prof: np.ndarray, k: int = 3, min_sep_days: float = 25.0) -> list[float]:
+    """Select up to k well-separated interior local maxima of a 1D profile log-likelihood."""
+    if len(prof) < 3:
+        return [float(grid[int(np.argmax(prof))])]
+    interior_mask = (prof[1:-1] >= prof[:-2]) & (prof[1:-1] >= prof[2:])
+    cand_indices = (np.where(interior_mask)[0] + 1).tolist()
+    if not cand_indices:
+        cand_indices = [int(np.argmax(prof))]
+    cand_indices.sort(key=lambda idx: float(prof[idx]), reverse=True)
+    chosen: list[float] = []
+    for idx in cand_indices:
+        val = float(grid[idx])
+        if all(abs(val - prev) >= min_sep_days for prev in chosen):
+            chosen.append(val)
+            if len(chosen) >= k:
+                break
+    return chosen
+
+
+def fit_multi_image_quad_drw(
+    lc_df: pd.DataFrame,
+    *,
+    delay_min_days: float = -450.0,
+    delay_max_days: float = 450.0,
+    delay_grid_steps: int = 301,
+    tau_min_days: float = 15.0,
+    tau_max_days: float = 2500.0,
+    tau_micro_min_days: float = 220.0,
+    tau_micro_max_days: float = 3000.0,
+    initial_flux_ratios: dict[str, float] | None = None,
+    min_epochs_per_image: int = 6,
+) -> MultiImageQuadFitResult:
+    """Simultaneously fit 3- or 4-image (A, B, C, [D]) lensed light curves with DRW + Matérn-5/2 microlensing.
+
+    Algorithm:
+    1. Fits both M1_STATIC_QUAD (coupled DRW + per-image linear drift, sigma_micro=0) and
+       M2_MICROLENSED_QUAD (coupled DRW + per-image Matérn-5/2 microlensing GP) against their
+       exact N-image uncoupled null hypotheses H0.
+    2. Escapes the O(G^{N-1}) multi-delay grid curse via sequential marginal conditioning:
+       scans Delta t_{AB} on (A, B), then scans Delta t_{AC} on (A, B, C) borrowing the joint A+B
+       intrinsic signal, then scans Delta t_{AD} on (A, B, C, D) borrowing A+B+C, followed by
+       simultaneous full-parameter L-BFGS-B polishing over all (N-1) delays + hyperparameters.
+    3. Selects M2_MICROLENSED_QUAD vs M1_STATIC_QUAD via exact Schwarz BIC.
+    """
+    required = {"mjd", "flux", "flux_err", "band", "component"}
+    missing = required - set(lc_df.columns)
+    if missing:
+        raise ValueError(f"lc_df missing required columns: {sorted(missing)}")
+
+    df = lc_df.dropna(subset=["mjd", "flux", "flux_err", "band", "component"]).copy()
+    df["component"] = df["component"].astype(str).str.strip()
+    counts = df["component"].value_counts()
+    valid_labels = sorted([lbl for lbl, cnt in counts.items() if int(cnt) >= min_epochs_per_image])
+    if "A" not in valid_labels or len(valid_labels) < 2:
+        raise ValueError(f"Need image 'A' plus >=1 counter-image with >={min_epochs_per_image} epochs; got {counts.to_dict()}.")
+
+    df = df[df["component"].isin(valid_labels)].sort_values("mjd").reset_index(drop=True)
+    comp_to_idx = {lbl: i for i, lbl in enumerate(valid_labels)}
+    n_comps = len(valid_labels)
+    n_delays = n_comps - 1
+
+    bands = sorted(df["band"].astype(str).unique().tolist())
+    band_to_idx = {b: i for i, b in enumerate(bands)}
+    n_bands = len(bands)
+
+    t_raw = df["mjd"].to_numpy(dtype=np.float64)
+    t0 = float(np.median(t_raw))
+    t_centered = t_raw - t0
+    t_norm = t_centered / max(float(np.ptp(t_centered)) / 2.0, 1.0)
+
+    comp_np = df["component"].map(comp_to_idx).to_numpy(dtype=np.int32)
+    band_np = df["band"].astype(str).map(band_to_idx).to_numpy(dtype=np.int32)
+
+    y_raw = df["flux"].to_numpy(dtype=np.float64)
+    y_err_raw = df["flux_err"].to_numpy(dtype=np.float64)
+    band_scales = _compute_multi_image_band_scales(y_raw, y_err_raw, comp_np, band_np, n_comps, n_bands)
+    row_scales = band_scales[band_np]
+    y_norm_np = y_raw / row_scales
+    yerr2_norm_np = (y_err_raw / row_scales) ** 2
+
+    init_ratios: list[float] = []
+    for lbl in valid_labels[1:]:
+        if initial_flux_ratios and lbl in initial_flux_ratios and np.isfinite(initial_flux_ratios[lbl]):
+            init_ratios.append(float(np.clip(initial_flux_ratios[lbl], 0.08, 4.0)))
+        else:
+            fa = df.loc[df["component"] == "A", "flux"].median()
+            fx = df.loc[df["component"] == lbl, "flux"].median()
+            est = float(fx / fa) if (np.isfinite(fa) and fa > 0 and np.isfinite(fx) and fx > 0) else 0.7
+            init_ratios.append(float(np.clip(est, 0.08, 4.0)))
+
+    delay_grid = np.linspace(delay_min_days, delay_max_days, delay_grid_steps, dtype=np.float64)
+
+    def _fit_family(use_microlensing: bool) -> dict[str, object]:
+        # Keep M1_STATIC_QUAD strictly nested inside M2_MICROLENSED_QUAD (at sigma_micro -> 0)
+        poly_ord = 1
+        design_full_np = _build_multi_image_design_matrix(
+            t_norm, comp_np, band_np, n_comps, n_bands, microlensing_poly_order=poly_ord
+        )
+
+        # Parameter layout u:
+        # [log_tau, log_jitter, log_band_amps(n_bands), log_ratios(n_delays), (if micro: log_sig_micro(n_delays), log_tau_micro)]
+        p0_list = [np.log(180.0), np.log(0.02)] + [0.0] * n_bands + [float(np.log(r)) for r in init_ratios]
+        bounds_list = (
+            [(np.log(tau_min_days), np.log(tau_max_days)), (np.log(1e-4), np.log(1.5))]
+            + [(np.log(0.05), np.log(20.0))] * n_bands
+            + [(np.log(0.04), np.log(6.0))] * n_delays
+        )
+        if use_microlensing:
+            p0_list += [np.log(0.18)] * n_delays + [np.log(550.0)]
+            bounds_list += [(np.log(1e-3), np.log(2.5))] * n_delays + [
+                (np.log(tau_micro_min_days), np.log(tau_micro_max_days))
+            ]
+
+        p0 = np.array(p0_list, dtype=np.float64)
+        X_full = (jnp.asarray(t_centered), jnp.asarray(comp_np), jnp.asarray(band_np))
+        y_full = jnp.asarray(y_norm_np)
+        yerr2_full = jnp.asarray(yerr2_norm_np)
+        design_full = jnp.asarray(design_full_np)
+
+        def _unpack(u: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+            tau = jnp.exp(u[0])
+            jitter = jnp.exp(u[1])
+            b_amps = jnp.exp(u[2 : 2 + n_bands])
+            idx_r = 2 + n_bands
+            ratios = jnp.concatenate([jnp.ones(1), jnp.exp(u[idx_r : idx_r + n_delays])])
+            if use_microlensing:
+                idx_m = idx_r + n_delays
+                sig_m = jnp.concatenate([jnp.zeros(1), jnp.exp(u[idx_m : idx_m + n_delays])])
+                tau_m = jnp.exp(u[idx_m + n_delays])
+            else:
+                sig_m = jnp.zeros(n_comps)
+                tau_m = jnp.asarray(500.0)
+            return tau, jitter, b_amps, ratios, sig_m, tau_m
+
+        @jax.jit
+        def ll_null_fn(u: jax.Array) -> jax.Array:
+            tau, jitter, b_amps, ratios, sig_m, tau_m = _unpack(u)
+            kern = MultiImageMicrolensedDRWKernel(
+                tau=tau,
+                band_amps=b_amps,
+                comp_ratios=ratios,
+                comp_delays=jnp.zeros(n_comps),
+                comp_sigma_micro=sig_m,
+                tau_micro=tau_m,
+                coupled=False,
+            )
+            gp = GaussianProcess(kern, X_full, diag=yerr2_full + jitter**2)
+            return _gls_profiled_log_likelihood(gp, y_full, design_full)
+
+        @jax.jit
+        def ll_coupled_fn(u: jax.Array, delays_non_a: jax.Array) -> jax.Array:
+            tau, jitter, b_amps, ratios, sig_m, tau_m = _unpack(u)
+            full_delays = jnp.concatenate([jnp.zeros(1), delays_non_a])
+            kern = MultiImageMicrolensedDRWKernel(
+                tau=tau,
+                band_amps=b_amps,
+                comp_ratios=ratios,
+                comp_delays=full_delays,
+                comp_sigma_micro=sig_m,
+                tau_micro=tau_m,
+                coupled=True,
+            )
+            gp = GaussianProcess(kern, X_full, diag=yerr2_full + jitter**2)
+            return _gls_profiled_log_likelihood(gp, y_full, design_full)
+
+        vg_null = jax.jit(jax.value_and_grad(lambda u: -ll_null_fn(u)))
+        res_null = optimize.minimize(
+            lambda u: (float(vg_null(jnp.asarray(u))[0]), np.asarray(vg_null(jnp.asarray(u))[1], dtype=np.float64)),
+            p0,
+            method="L-BFGS-B",
+            jac=True,
+            bounds=bounds_list,
+        )
+        ll_null_val = -float(res_null.fun)
+        u_null = res_null.x.copy()
+
+        def _build_prefix_vmap_scanner(
+            n_sub_comps: int,
+            x_sub: tuple[jax.Array, jax.Array, jax.Array],
+            y_sub_arr: jax.Array,
+            yerr2_sub_arr: jax.Array,
+            des_sub_arr: jax.Array,
+        ):
+            def _scan_one_delay(u_vec: jax.Array, prev_d: jax.Array, d_trial: jax.Array) -> jax.Array:
+                tau, jitter, b_amps, ratios, sig_m, tau_m = _unpack(u_vec)
+                d_prefix = jnp.concatenate([jnp.zeros(1), prev_d, jnp.asarray([d_trial])])
+                kern = MultiImageMicrolensedDRWKernel(
+                    tau=tau,
+                    band_amps=b_amps,
+                    comp_ratios=ratios[:n_sub_comps],
+                    comp_delays=d_prefix,
+                    comp_sigma_micro=sig_m[:n_sub_comps],
+                    tau_micro=tau_m,
+                    coupled=True,
+                )
+                gp = GaussianProcess(kern, x_sub, diag=yerr2_sub_arr + jitter**2)
+                return _gls_profiled_log_likelihood(gp, y_sub_arr, des_sub_arr)
+
+            return jax.jit(jax.vmap(_scan_one_delay, in_axes=(None, None, 0)))
+
+        # Sequential marginal conditioning on prefix subsets {A, B}, {A, B, C}, {A, B, C, D}
+        seed_vectors: list[list[float]] = [[]]
+        u_fast = u_null.copy()
+        u_fast[0] = np.log(max(tau_min_days * 2.0, 45.0))
+        u_null_jnp = jnp.asarray(u_null)
+        u_fast_jnp = jnp.asarray(u_fast)
+        grid_jnp = jnp.asarray(delay_grid)
+
+        for k_step in range(1, n_comps):
+            sub_mask = comp_np <= k_step
+            t_sub = jnp.asarray(t_centered[sub_mask])
+            c_sub = jnp.asarray(comp_np[sub_mask])
+            b_sub = jnp.asarray(band_np[sub_mask])
+            y_sub = jnp.asarray(y_norm_np[sub_mask])
+            yerr2_sub = jnp.asarray(yerr2_norm_np[sub_mask])
+            des_sub = jnp.asarray(
+                _build_multi_image_design_matrix(
+                    t_norm[sub_mask], comp_np[sub_mask], band_np[sub_mask], k_step + 1, n_bands, microlensing_poly_order=poly_ord
+                )
+            )
+            vmap_scan = _build_prefix_vmap_scanner(k_step + 1, (t_sub, c_sub, b_sub), y_sub, yerr2_sub, des_sub)
+            next_seeds: list[tuple[float, list[float]]] = []
+
+            for prev_vec in seed_vectors[:2]:
+                prev_jnp = jnp.asarray(prev_vec, dtype=jnp.float64)
+                prof_n = np.asarray(vmap_scan(u_null_jnp, prev_jnp, grid_jnp), dtype=np.float64)
+                prof_f = np.asarray(vmap_scan(u_fast_jnp, prev_jnp, grid_jnp), dtype=np.float64)
+                env = np.maximum(prof_n, prof_f)
+                peaks = _top_interior_peaks(delay_grid, env, k=3 if k_step == 1 else 2)
+                for pk in peaks:
+                    idx_pk = int(np.argmin(np.abs(delay_grid - pk)))
+                    next_seeds.append((float(env[idx_pk]), [*prev_vec, pk]))
+
+            next_seeds.sort(key=lambda item: item[0], reverse=True)
+            seed_vectors = [vec for _, vec in next_seeds[:4]]
+
+        # Simultaneous full-parameter L-BFGS-B polish across all N images
+        vg_coupled = jax.jit(
+            jax.value_and_grad(lambda theta: -ll_coupled_fn(theta[:-n_delays], theta[-n_delays:]))
+        )
+
+        def _obj_coupled(theta: np.ndarray) -> tuple[float, np.ndarray]:
+            val, grad = vg_coupled(jnp.asarray(theta))
+            return float(val), np.asarray(grad, dtype=np.float64)
+
+        full_bounds = bounds_list + [(delay_min_days, delay_max_days)] * n_delays
+        best_ll = -float("inf")
+        best_theta = np.concatenate([u_null, np.array(seed_vectors[0], dtype=np.float64)])
+        best_interior_ll = -float("inf")
+        best_interior_theta: np.ndarray | None = None
+
+        for d_seed in seed_vectors[:4]:
+            for tau_try in (None, 55.0):
+                u_start = u_null.copy()
+                if tau_try is not None:
+                    u_start[0] = np.log(tau_try)
+                theta0 = np.concatenate([u_start, np.array(d_seed, dtype=np.float64)])
+                res_c = optimize.minimize(_obj_coupled, theta0, method="L-BFGS-B", jac=True, bounds=full_bounds)
+                ll_c = -float(res_c.fun)
+                d_fit = res_c.x[-n_delays:]
+                hit_wall = bool(
+                    np.any(np.abs(d_fit - delay_min_days) <= 1.5)
+                    or np.any(np.abs(d_fit - delay_max_days) <= 1.5)
+                )
+                if ll_c > best_ll:
+                    best_ll = ll_c
+                    best_theta = res_c.x.copy()
+                if (not hit_wall) and ll_c > best_interior_ll:
+                    best_interior_ll = ll_c
+                    best_interior_theta = res_c.x.copy()
+
+        # Prefer strict interior optimum unless boundary exceeds it by >6 logL units
+        if best_interior_theta is not None and (best_ll - best_interior_ll) < 6.0:
+            best_theta = best_interior_theta
+            best_ll = best_interior_ll
+
+        u_best = best_theta[:-n_delays]
+        d_best = best_theta[-n_delays:]
+
+        # Conditional 1D profile logL for each image X holding other delays & u_best fixed
+        cond_profiles: dict[str, np.ndarray] = {}
+        d_errs: dict[str, float] = {}
+        for j_idx, lbl in enumerate(valid_labels[1:]):
+            def _eval_slice(dt_val: jax.Array, j_fixed: int = j_idx) -> jax.Array:
+                d_mod = jnp.asarray(d_best).at[j_fixed].set(dt_val)
+                return ll_coupled_fn(jnp.asarray(u_best), d_mod)
+
+            prof_j = np.asarray(jax.jit(jax.vmap(_eval_slice))(jnp.asarray(delay_grid)), dtype=np.float64)
+            cond_profiles[f"A{lbl}"] = prof_j - ll_null_val
+            d_errs[f"A{lbl}"] = _estimate_curvature_uncertainty(delay_grid, prof_j, float(d_best[j_idx]))
+
+        delta_ll = best_ll - ll_null_val
+        # Coupled H1 adds exactly (N_img - 1) delay parameters relative to uncoupled H0!
+        delta_bic = 2.0 * delta_ll - float(n_delays) * np.log(len(df))
+
+        tau_val, _, b_amps_val, ratios_val, sig_m_val, tau_m_val = _unpack(jnp.asarray(u_best))
+        hit_any_delay = bool(
+            np.any(np.abs(d_best - delay_min_days) <= 1.5) or np.any(np.abs(d_best - delay_max_days) <= 1.5)
+        )
+        hit_tau = bool(float(tau_val) <= tau_min_days * 1.02 or float(tau_val) >= tau_max_days * 0.98)
+
+        return {
+            "u_best": u_best,
+            "d_best": d_best,
+            "d_errs": d_errs,
+            "cond_profiles": cond_profiles,
+            "ll_lensed": best_ll,
+            "ll_null": ll_null_val,
+            "delta_ll": delta_ll,
+            "delta_bic": float(delta_bic),
+            "tau_days": float(tau_val),
+            "tau_micro_days": float(tau_m_val) if use_microlensing else float("nan"),
+            "ratios": np.asarray(ratios_val, dtype=np.float64),
+            "sig_micro": np.asarray(sig_m_val, dtype=np.float64),
+            "band_amps": {
+                b: float(np.asarray(b_amps_val, dtype=np.float64)[i] * band_scales[i])
+                for i, b in enumerate(bands)
+            },
+            "is_interior": not (hit_any_delay or hit_tau),
+        }
+
+    m1 = _fit_family(use_microlensing=False)
+    m2 = _fit_family(use_microlensing=True)
+
+    # Exact nested Schwarz complexity difference: M2 adds n_delays sigma_micro + 1 tau_micro over M1
+    delta_k_m2_vs_m1 = n_delays + 1
+    bic_m2_vs_m1 = 2.0 * (float(m2["ll_lensed"]) - float(m1["ll_lensed"])) - float(delta_k_m2_vs_m1) * np.log(len(df))
+    choose_m2 = bool(bic_m2_vs_m1 > 0.0)
+    chosen = m2 if choose_m2 else m1
+
+    d_arr = np.asarray(chosen["d_best"], dtype=np.float64)
+    r_arr = np.asarray(chosen["ratios"], dtype=np.float64)
+    s_arr = np.asarray(chosen["sig_micro"], dtype=np.float64)
+
+    return MultiImageQuadFitResult(
+        best_model="M2_MICROLENSED_QUAD" if choose_m2 else "M1_STATIC_QUAD",
+        image_labels=tuple(valid_labels),
+        delays_vs_a_days={f"A{lbl}": float(d_arr[i]) for i, lbl in enumerate(valid_labels[1:])},
+        delay_errs_vs_a_days=dict(chosen["d_errs"]),
+        flux_ratios_vs_a={lbl: float(r_arr[i + 1]) for i, lbl in enumerate(valid_labels[1:])},
+        sigma_micro_by_image={lbl: float(s_arr[i + 1]) for i, lbl in enumerate(valid_labels[1:])},
+        tau_days=float(chosen["tau_days"]),
+        tau_micro_days=float(chosen["tau_micro_days"]),
+        band_amplitudes=dict(chosen["band_amps"]),
+        log_likelihood_lensed=float(chosen["ll_lensed"]),
+        log_likelihood_null=float(chosen["ll_null"]),
+        delta_log_likelihood=float(chosen["delta_ll"]),
+        delta_bic=float(chosen["delta_bic"]),
+        static_delta_bic=float(m1["delta_bic"]),
+        micro_delta_bic=float(m2["delta_bic"]),
+        n_epochs_by_image={lbl: int((df["component"] == lbl).sum()) for lbl in valid_labels},
+        delay_grid=delay_grid,
+        conditional_profile_ll=dict(chosen["cond_profiles"]),
+        is_interior_optimum=bool(chosen["is_interior"]),
+    )
+
+
+def simulate_quad_lensed_lightcurve(
+    *,
+    true_delays_vs_a: dict[str, float] | None = None,
+    flux_ratios_vs_a: dict[str, float] | None = None,
+    sigma_micro_by_image: dict[str, float] | None = None,
+    tau_days: float = 140.0,
+    tau_micro_days: float = 480.0,
+    n_epochs: int = 55,
+    baseline_days: float = 1600.0,
+    noise_fraction: float = 0.06,
+    seed: int = 123,
+) -> pd.DataFrame:
+    """Simulate a 4-image (A, B, C, D) quad light curve with intrinsic DRW + Matérn-5/2 microlensing."""
+    delays = true_delays_vs_a or {"AB": 12.0, "AC": 38.0, "AD": 68.0}
+    ratios = flux_ratios_vs_a or {"B": 0.92, "C": 0.78, "D": 0.42}
+    micros = sigma_micro_by_image or {"B": 0.35, "C": 0.10, "D": 0.20}
+
+    rng = np.random.default_rng(seed)
+    t_start = 56900.0
+    mjds = np.sort(rng.uniform(t_start, t_start + baseline_days, size=n_epochs))
+
+    labels = ["A"] + [k[1:] for k in delays]
+    shift_map = {"A": 0.0, **{k[1:]: float(v) for k, v in delays.items()}}
+    all_eff = np.unique(np.concatenate([mjds - shift_map[lbl] for lbl in labels]))
+    all_eff.sort()
+
+    u = np.empty(len(all_eff), dtype=np.float64)
+    u[0] = rng.normal(0.0, 1.0)
+    for idx in range(1, len(all_eff)):
+        dt = all_eff[idx] - all_eff[idx - 1]
+        phi = np.exp(-dt / tau_days)
+        u[idx] = phi * u[idx - 1] + np.sqrt(max(1.0 - phi * phi, 0.0)) * rng.normal(0.0, 1.0)
+
+    # Exact Matérn-5/2 Cholesky draw on mjds for differential microlensing per non-A image
+    dt_mat = np.abs(mjds[:, None] - mjds[None, :])
+    r_m = np.sqrt(5.0) * dt_mat / tau_micro_days
+    k_mat52 = (1.0 + r_m + (r_m**2) / 3.0) * np.exp(-r_m) + 1e-8 * np.eye(len(mjds))
+    chol_m = np.linalg.cholesky(k_mat52)
+
+    rows: list[dict[str, object]] = []
+    amp_a = 180.0
+    base_a = 1500.0
+    for lbl in labels:
+        r_lbl = 1.0 if lbl == "A" else float(ratios.get(lbl, 0.6))
+        sig_m = 0.0 if lbl == "A" else float(micros.get(lbl, 0.0))
+        micro_draw = sig_m * amp_a * (chol_m @ rng.normal(size=len(mjds)))
+        u_shifted = np.interp(mjds - shift_map[lbl], all_eff, u)
+        err = noise_fraction * amp_a * max(r_lbl, 0.35)
+        flux = base_a * r_lbl + amp_a * r_lbl * u_shifted + micro_draw + rng.normal(0.0, err, size=len(mjds))
+        for m_val, f_val in zip(mjds, flux, strict=True):
+            rows.append(
+                {
+                    "mjd": float(m_val),
+                    "band": "Gaia_G",
+                    "component": lbl,
+                    "flux": float(f_val),
+                    "flux_err": float(err),
+                }
+            )
+    return pd.DataFrame(rows)

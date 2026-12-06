@@ -9,6 +9,7 @@ from gravlens_rubin.config import GaiaConfig, load_config
 from gravlens_rubin.io_gaia import (
     RUBIN_DDF_FIELDS,
     SOUTHERN_EXTRAGALACTIC_SECTORS,
+    build_compact_double_gravlens_adql,
     build_gdr3_astrometry_boxes_adql,
     build_gravlens_adql,
     build_gravlens_redshifts_adql,
@@ -251,3 +252,26 @@ def test_zero_pm_astrometry_gate_keeps_blended_quad_and_vetoes_star() -> None:
     assert vetted.loc[7001, "astrometry_veto_reason"] == "OK_ZERO_PM"
     assert bool(vetted.loc[7002, "passes_zero_pm_gate"]) is False
     assert vetted.loc[7002, "astrometry_veto_reason"] == "STAR_PROPER_MOTION"
+
+
+def test_compact_double_gravlens_self_join_adql() -> None:
+    sql_var = build_compact_double_gravlens_adql(
+        limit=3000,
+        component_id=2,
+        min_g_mag_std=0.050,
+    )
+    assert "FROM gaiadr4.grav_lens_component AS c" in sql_var
+    assert "c.n_components = 2" in sql_var
+    assert "c.component_id = 2" in sql_var
+    assert "c.g_mag_std >= 0.0500" in sql_var
+    assert "JOIN" not in sql_var
+    assert "ORDER BY" not in sql_var
+
+    sql_hes = build_compact_double_gravlens_adql(
+        limit=2500,
+        component_id=None,
+        require_is_quasar=True,
+        min_hesiod_score=0.65,
+    )
+    assert "c.hesiod_score_mean >= 0.6500" in sql_hes
+    assert "c.is_quasar = 'true'" in sql_hes

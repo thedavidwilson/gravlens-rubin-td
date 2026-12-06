@@ -213,3 +213,55 @@ Generated via `uv run gravlens-rubin build-dossiers` (multimodal Interactions AP
 
 ### 3. Recommended Follow-Up Plan
 * **Long-Slit Spectroscopy:** Align slit along $\mathrm{PA} = 41.5^\circ$ across `B -> A -> C` to measure the `DEV` elliptical redshift and test `C` for Mg II $\lambda 2799$ ($4990\,\text{\AA}$) / [O II] / H$\beta$ emission matching `B`.
+
+---
+
+## 11. DR4Gaia055735.500-295936.06 (`2903331715240526592`) — Sweep #7 Time-Delay Strong-Lens Discovery ($\Delta t_{AB} = +82.2 \pm 4.6\text{ d}$, $\Delta\mathrm{BIC} = +19.08$)
+
+### 1. Multiplet Geometry, Redshift & Astrometry
+* **Sub-Arcsecond Doubly Imaged Quasar Candidate (`A + B`):** Gaia DR4 resolves two point sources separated by **`0.795''` along $\mathrm{PA}_{AB} = 174.4^\circ$** (`354.4°` E of N):
+  * **Component A (South, brighter outer minimum):** `(89.397919°, -29.993351°)`, $G_A = 19.461$, `61` Gaia DR4 transits, strong intrinsic variability (`g_mag_std = 0.272 mag`), `HESIOD = 0.671`, Gaia `QSOC` spectroscopic-template redshift **`z_qsoc = 1.6613`**.
+  * **Component B (North, fainter inner saddle):** `(89.397894°, -29.993131°)`, $G_B = 20.661$, `22` Gaia DR4 transits, `g_mag_std = 0.174 mag` (macro flux ratio $f_B / f_A \approx 0.17\text{–}0.33$), zero parallax and zero proper motion in Gaia DR3.
+
+### 2. Legacy Survey DR10 Red Deflector Galaxy & WISE AGN Proof
+* **Achromatic `PSF + PSF` + `+13.4σ` Inter-Image Lensing Galaxy (`outputs/physics_check/legacy_dr10_sweep7/2903331715240526592_dr10.png`):**
+  * Legacy DR10 Tractor independently deblends both images as `PSF + PSF` (`flux_g = 12.72 / 3.70 nmgy`, `flux_z = 23.40 / 9.90 nmgy`, nearly achromatic $\Delta(g - r) = 0.155\text{ mag}$) with strong hot-dust AGN emission **`(W1 - W2)_Vega = +1.05 mag`**.
+  * Subtracting both quasar PSF models reveals a **`+13.4σ` red (`i+z`) lensing-galaxy residual** centered dead-between `A` and `B` at `(89.397889°, -29.993235°)`—slightly closer to `B` ($r_B = 0.377''$) than to `A` ($r_A = 0.426''$), predicting that `A` arrives before `B` ($\Delta t_{AB} > 0$).
+
+### 3. Blind Gaia DR4 Time-Delay Measurement
+* **Cosmological Delay Detected Prior to Spectroscopic Confirmation (`outputs/physics_check/joint_12yr_sweep7/2903331715240526592_joint12yr.png`):** Across a `5.3 yr` bowl-shaped $>1.0\text{ mag}$ fluctuation (`480 -> 190 -> 440 e-/s`), our coupled GP fitter measures **`Δt_AB = +82.15 ± 4.62 d`** (`M1_STATIC_DRW` **$\Delta\mathrm{BIC} = +19.08$**, `M2` `+82.2 ± 5.5 d`, $\Delta\mathrm{BIC} = +17.6$, `CONVERGED`), matching the Fermat arrival sign (`A` leads `B`) predicted by the DR10 deflector position!
+
+### 4. Recommended Follow-Up Plan
+* **Highest-Priority 4m–8m Long-Slit / AO Spectroscopy ($\delta = -29.99^\circ$):** Align a `0.6''–0.8''` slit nearly North–South along **$\mathrm{PA} = 174.4^\circ$** on Magellan, VLT (`FORS2`/`MUSE`-NFM), or Gemini-South (`GMOS-S`) in $\le 0.65''$ seeing to confirm identical $z \approx 1.66$ C IV $\lambda 1549$ ($4120\,\text{\AA}$), C III] $\lambda 1909$ ($5080\,\text{\AA}$), and Mg II $\lambda 2799$ ($7450\,\text{\AA}$) broad emission lines across the $0.80''$ pair and measure the red deflector redshift ($z_d \approx 0.5\text{–}0.8$, making this an immediate new $H_0$ time-delay cosmography system!).
+
+---
+
+## 12. DR4Gaia050510.373-262341.92 (`2958933541517614336`) — Sweep #7 Unscored (`HESIOD = NaN`) Ultra-Compact $0.41''$ Lens Candidate
+
+### 1. Multiplet Geometry & Discovery Channel
+* **Recovered Exclusively via Prong 7A Dual-Variability (`HESIOD = NaN`):** Omitted by `HESIOD` scoring due to missing BP/RP window deblending at **`0.414''`** separation ($\mathrm{PA}_{AB} = 161.7^\circ$):
+  * **Component A:** `(76.293225°, -26.394959°)`, $G_A = 19.232$, `55` Gaia DR4 transits, `g_mag_std = 0.233 mag`.
+  * **Component B:** `(76.293184°, -26.394850°)`, $G_B = 19.981$, `27` Gaia DR4 transits, `g_mag_std = 0.245 mag`, zero parallax/proper motion.
+
+### 2. Legacy Survey DR10, WISE & Variability Evidence
+* **Deblended `0.41''` `PSF + PSF` + `+17.7σ` Red Residual (`outputs/physics_check/legacy_dr10_sweep7/2958933541517614336_dr10.png`):** Tractor resolves two achromatic point sources (`flux_g = 13.62 / 7.00 nmgy`, $\Delta(g - r) = 0.093\text{ mag}$) with strong WISE hot-dust AGN color **`(W1 - W2)_Vega = +0.97 mag`**, a **`+17.7σ` red (`i+z`) host/deflector residual**, and coupled Gaia DR4 variability ($\Delta\mathrm{BIC} = +18.46$, $\Delta t_{AB} = 0.0 \pm 0.6\text{ d}$ expected for a compact $0.41''$ Einstein ring).
+
+### 3. Recommended Follow-Up Plan
+* **VLT `MUSE`-NFM / Magellan AO Spectroscopy:** Align along **$\mathrm{PA} = 161.7^\circ$** in $\le 0.5''$ seeing or LTAO mode to spatially separate the $0.41''$ pair and confirm multiply imaged broad emission lines vs. a sub-3 kpc dual AGN.
+
+---
+
+## 13. DR4Gaia235612.354-053445.41 (`2446055068450086400`) — Sweep #7 Live Rubin-Active Unscored $1.78''$ Quasar Pair ($z_{\mathrm{qsoc}} = 1.508$)
+
+### 1. Multiplet Geometry, Gaia DR3 Astrometry & Live Rubin LSST Alerts
+* **Unscored (`HESIOD = NaN`) Wide Double with Active Vera C. Rubin Observatory Detections:**
+  * **Component A (NE):** `(359.051482°, -5.579284°)`, $G_A = 19.999$, `26` Gaia transits, strong variability (`g_mag_std = 0.324 mag`), **`z_qsoc = 1.5077`**.
+  * **Component B (SW, `1.781''` along $\mathrm{PA}_{AB} = 19.2^\circ$):** `(359.051318°, -5.579752°)`, $G_B = 20.631$, `23` Gaia transits, Gaia DR3 zero proper motion (`pm_snr = 1.40`, `plx_snr = 0.81`).
+  * **Live Fink LSST Stream:** Matched **`6` live Rubin LSST `diaSources`** (`r, i` bands) confirming ongoing 2025–2026 nuclear optical variability.
+
+### 2. Legacy Survey DR10 & WISE Verification
+* **Clean `PSF + PSF` WISE AGN Pair:** Resolved as two point sources (`PSF + PSF`, $\Delta(g - r) = 0.383\text{ mag}$) with luminous mid-IR AGN emission **`(W1 - W2)_Vega = +1.22 mag`** (`CLEAN_ACHROMATIC_WISE_AGN_PAIR`).
+
+### 3. Recommended Follow-Up Plan
+* **4m Long-Slit Spectroscopy ($\delta = -5.58^\circ$):** Easily resolved in standard $1.0''$ seeing with a long slit along **$\mathrm{PA} = 19.2^\circ$** (`SOAR`/`Goodman`, `NTT`/`EFOSC2`, or `APO 3.5m`) to test `A` and `B` for identical $z = 1.508$ C IV / C III] / Mg II emission while Rubin Year-1 monitoring builds the dense multi-band time-delay curve.
+

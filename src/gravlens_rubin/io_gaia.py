@@ -217,6 +217,43 @@ FROM gaiadr4.grav_lens_component AS c
 WHERE {where_sql}"""
 
 
+def build_compact_double_gravlens_adql(
+    *,
+    limit: int = 4500,
+    dec_max_deg: float = 5.0,
+    g_mag_min: float = 16.2,
+    g_mag_max: float = 20.50,
+    min_n_obs: int = 28,
+    component_id: int | None = 2,
+    require_is_quasar: bool = False,
+    min_g_mag_std: float | None = None,
+    min_hesiod_score: float | None = None,
+) -> str:
+    """Build fast single-table AND-only B-tree ADQL query for Southern n_components = 2 seeds."""
+    select_cols = ",\n    ".join(f"c.{col}" for col in GRAVLENS_COMPONENT_COLUMNS)
+    clauses = [
+        "c.n_components = 2",
+        "c.flag = 0",
+        "c.component_flag = 0",
+        f"c.dec <= {float(dec_max_deg):.4f}",
+        f"c.g_mag BETWEEN {float(g_mag_min):.2f} AND {float(g_mag_max):.2f}",
+        f"c.n_obs >= {int(min_n_obs)}",
+    ]
+    if component_id is not None:
+        clauses.append(f"c.component_id = {int(component_id)}")
+    if require_is_quasar:
+        clauses.append("c.is_quasar = 'true'")
+    if min_g_mag_std is not None:
+        clauses.append(f"c.g_mag_std >= {float(min_g_mag_std):.4f}")
+    if min_hesiod_score is not None:
+        clauses.append(f"c.hesiod_score_mean >= {float(min_hesiod_score):.4f}")
+    where_sql = "\n  AND ".join(clauses)
+    return f"""SELECT TOP {int(limit)}
+    {select_cols}
+FROM gaiadr4.grav_lens_component AS c
+WHERE {where_sql}"""
+
+
 def build_single_quasar_control_adql(
     cfg: GaiaConfig,
     *,
@@ -1244,30 +1281,62 @@ class GaiaGravLensClient:
     def fetch_gdr3_astrometry_for_multiplets(
         self,
         multiplets_df: pd.DataFrame,
+        components_df: pd.DataFrame | None = None,
         *,
         chunk_size: int = 12,
         half_box_arcsec: float = 5.5,
     ) -> pd.DataFrame:
-        """Batch-fetch Gaia DR3 proper motion, parallax, RUWE, and star probabilities around multiplets."""
+        """Batch-fetch Gaia DR3 proper motion, parallax, RUWE, and star probabilities around multiplets.
+
+        Uses fast primary-key `source_id IN (...)` lookups via `matched_source_id` when `components_df`
+        is provided, falling back to Q3C `CONTAINS(POINT, CIRCLE)` only for components lacking a GDR3 ID.
+        """
         if multiplets_df.empty:
             return pd.DataFrame()
-        centers = [
-            (float(r.ra_center), float(r.dec_center))
-            for r in multiplets_df.itertuples(index=False)
-        ]
-        chunks = _chunked(centers, chunk_size)
-
-        def _query_chunk(ch: list[tuple[float, float]]) -> pd.DataFrame:
-            with GaiaGravLensClient(self.cfg) as sub_client:
-                return sub_client.run_adql(
-                    build_gdr3_astrometry_boxes_adql(ch, half_box_arcsec=half_box_arcsec)
-                )
 
         frames: list[pd.DataFrame] = []
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            for df_c in pool.map(_query_chunk, chunks):
-                if not df_c.empty:
-                    frames.append(df_c)
+        need_q3c_lids: set[int] = set(multiplets_df["lens_source_id"].astype(int).tolist())
+
+        if components_df is not None and not components_df.empty and "matched_source_id" in components_df.columns:
+            keep_lids = need_q3c_lids
+            sub_c = components_df[components_df["lens_source_id"].isin(keep_lids)].copy()
+            valid_msid = sub_c["matched_source_id"].dropna()
+            gdr3_ids = sorted({int(v) for v in valid_msid.to_numpy(dtype=np.float64) if v > 0})
+            for id_chunk in _chunked(gdr3_ids, 350):
+                id_sql = ", ".join(str(sid) for sid in id_chunk)
+                adql_pk = (
+                    "SELECT source_id, ra, dec, phot_g_mean_mag, bp_rp, parallax, parallax_error, "
+                    "pmra, pmra_error, pmdec, pmdec_error, ruwe, "
+                    "classprob_dsc_combmod_quasar, classprob_dsc_combmod_star "
+                    f"FROM gaiadr3.gaia_source WHERE source_id IN ({id_sql})"
+                )
+                df_pk = self.run_adql(adql_pk)
+                if not df_pk.empty:
+                    frames.append(df_pk)
+
+            # Only run Q3C circle search for systems with any unmatched component (matched_source_id is NaN)
+            fully_matched_lids: set[int] = set()
+            for lid, grp in sub_c.groupby("lens_source_id"):
+                if grp["matched_source_id"].notna().all():
+                    fully_matched_lids.add(int(lid))
+            need_q3c_lids = keep_lids - fully_matched_lids
+
+        if need_q3c_lids:
+            q3c_mult = multiplets_df[multiplets_df["lens_source_id"].isin(need_q3c_lids)]
+            centers = [(float(r.ra_center), float(r.dec_center)) for r in q3c_mult.itertuples(index=False)]
+            chunks = _chunked(centers, chunk_size)
+
+            def _query_chunk(ch: list[tuple[float, float]]) -> pd.DataFrame:
+                with GaiaGravLensClient(self.cfg) as sub_client:
+                    return sub_client.run_adql(
+                        build_gdr3_astrometry_boxes_adql(ch, half_box_arcsec=half_box_arcsec)
+                    )
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                for df_c in pool.map(_query_chunk, chunks):
+                    if not df_c.empty:
+                        frames.append(df_c)
+
         if not frames:
             return pd.DataFrame()
         return pd.concat(frames, ignore_index=True).drop_duplicates(subset=["source_id"]).reset_index(drop=True)
@@ -1413,6 +1482,175 @@ class GaiaGravLensClient:
                 ascending=[False, False, False, True],
                 na_position="last",
             ).reset_index(drop=True)
+            keep_ids = set(multiplets_df["lens_source_id"])
+            components_df = components_df[components_df["lens_source_id"].isin(keep_ids)].reset_index(drop=True)
+
+        if components_out is not None:
+            components_out.parent.mkdir(parents=True, exist_ok=True)
+            components_df.to_parquet(components_out, index=False)
+        if multiplets_out is not None:
+            multiplets_out.parent.mkdir(parents=True, exist_ok=True)
+            multiplets_df.to_parquet(multiplets_out, index=False)
+        return components_df, multiplets_df
+
+    def fetch_zero_pm_double_candidates(
+        self,
+        *,
+        limit_per_prong: int = 4500,
+        min_sep_arcsec: float = 0.40,
+        max_sep_arcsec: float = 2.50,
+        min_g_mag_a: float = 16.2,
+        max_g_mag: float = 20.65,
+        max_delta_g_mag: float = 2.00,
+        min_abs_b_deg: float = 20.0,
+        min_both_g_mag_std: float = 0.048,
+        min_hesiod_prong: float = 0.55,
+        filter_zero_pm: bool = True,
+        components_out: Path | None = None,
+        multiplets_out: Path | None = None,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Sweep #7: Fetch all-South extragalactic zero-PM compact doubles (scored + unscored variable)."""
+        seed_frames: list[pd.DataFrame] = []
+
+        # Prong 7A: B-tree-indexed scan on variable quasar-flagged doubles (catches unscored HESIOD=NaN + scored)
+        q_var = build_compact_double_gravlens_adql(
+            limit=limit_per_prong,
+            g_mag_min=min_g_mag_a,
+            g_mag_max=min(max_g_mag, 20.45),
+            min_n_obs=28,
+            component_id=None,
+            require_is_quasar=True,
+            min_g_mag_std=min_both_g_mag_std,
+        )
+        df_var = _filter_extragalactic_south(self.run_adql(q_var), min_abs_b_deg=min_abs_b_deg)
+        if not df_var.empty:
+            seed_frames.append(df_var)
+
+        # Prong 7B: Single-table B-tree scan on high-HESIOD spectral quasar doubles
+        q_hes = build_compact_double_gravlens_adql(
+            limit=limit_per_prong,
+            g_mag_min=min_g_mag_a,
+            g_mag_max=max_g_mag,
+            min_n_obs=24,
+            component_id=None,
+            require_is_quasar=True,
+            min_hesiod_score=max(min_hesiod_prong, 0.65),
+        )
+        df_hes = _filter_extragalactic_south(self.run_adql(q_hes), min_abs_b_deg=min_abs_b_deg)
+        if not df_hes.empty:
+            seed_frames.append(df_hes)
+
+        seed_df = (
+            pd.concat(seed_frames, ignore_index=True).drop_duplicates(subset=["lens_source_id", "source_id"])
+            if seed_frames
+            else pd.DataFrame()
+        )
+        raw_components_df = self._enrich_components(
+            seed_df,
+            expand_siblings=True,
+            fetch_redshifts=False,
+            fetch_combinations=False,
+        )
+        prelim_multiplets = build_multiplet_summary(
+            raw_components_df,
+            min_separation_arcsec=min_sep_arcsec,
+            max_separation_arcsec=max_sep_arcsec,
+            filter_transit_splits=True,
+            min_observed_components=2,
+            min_comp_n_obs=18,
+            min_g_mag_a=min_g_mag_a,
+            max_delta_g_mag=max_delta_g_mag,
+        )
+        if not prelim_multiplets.empty:
+            # Compute dual-component variability stds BEFORE TAP redshift/combination/GDR3 joins!
+            prelim_std_rows: list[dict[str, float | int]] = []
+            for lid, grp in raw_components_df.groupby("lens_source_id"):
+                ord_g = grp.sort_values(by=["g_mag", "g_flux"], ascending=[True, False], na_position="last")
+                s_a = float(ord_g.iloc[0].get("g_mag_std", np.nan)) if len(ord_g) >= 1 else np.nan
+                s_b = float(ord_g.iloc[1].get("g_mag_std", np.nan)) if len(ord_g) >= 2 else np.nan
+                prelim_std_rows.append(
+                    {
+                        "lens_source_id": int(lid),
+                        "min_std_tmp": float(min(s_a, s_b)) if (np.isfinite(s_a) and np.isfinite(s_b)) else 0.0,
+                    }
+                )
+            prelim_multiplets = prelim_multiplets.merge(pd.DataFrame(prelim_std_rows), on="lens_source_id", how="left")
+            dual_var_or_hes = (prelim_multiplets["min_std_tmp"] >= float(min_both_g_mag_std)) | (
+                prelim_multiplets["hesiod_score_max"].fillna(0.0) >= 0.72
+            )
+            prelim_multiplets = prelim_multiplets[
+                (prelim_multiplets["n_components_observed"] == 2)
+                & (prelim_multiplets["any_is_quasar"])
+                & (prelim_multiplets["is_color_consistent"])
+                & dual_var_or_hes
+            ].reset_index(drop=True)
+        compact_ids = set(prelim_multiplets["lens_source_id"]) if not prelim_multiplets.empty else set()
+        compact_comp_seed = (
+            raw_components_df[raw_components_df["lens_source_id"].isin(compact_ids)].copy()
+            if compact_ids
+            else pd.DataFrame()
+        )
+
+        components_df = self._enrich_components(
+            compact_comp_seed,
+            expand_siblings=False,
+            fetch_redshifts=True,
+            fetch_combinations=True,
+        )
+        multiplets_df = build_multiplet_summary(
+            components_df,
+            min_separation_arcsec=min_sep_arcsec,
+            max_separation_arcsec=max_sep_arcsec,
+            filter_transit_splits=True,
+            min_observed_components=2,
+            min_comp_n_obs=18,
+            min_g_mag_a=min_g_mag_a,
+            max_delta_g_mag=max_delta_g_mag,
+        )
+        multiplets_df = multiplets_df[
+            (multiplets_df["n_components_observed"] == 2) & (multiplets_df["is_color_consistent"])
+        ].reset_index(drop=True)
+
+        if not multiplets_df.empty and filter_zero_pm:
+            gdr3_df = self.fetch_gdr3_astrometry_for_multiplets(multiplets_df, components_df=components_df)
+            multiplets_df = evaluate_zero_pm_gate(multiplets_df, components_df, gdr3_df)
+            multiplets_df = multiplets_df[multiplets_df["passes_zero_pm_gate"]].reset_index(drop=True)
+
+        if not multiplets_df.empty:
+            # Attach per-component variability stds so dual-varying time-delay leads sort cleanly
+            std_rows: list[dict[str, float | int]] = []
+            for lid, grp in components_df.groupby("lens_source_id"):
+                ord_g = grp.sort_values(by=["g_mag", "g_flux"], ascending=[True, False], na_position="last")
+                s_a = float(ord_g.iloc[0].get("g_mag_std", np.nan)) if len(ord_g) >= 1 else np.nan
+                s_b = float(ord_g.iloc[1].get("g_mag_std", np.nan)) if len(ord_g) >= 2 else np.nan
+                std_rows.append(
+                    {
+                        "lens_source_id": int(lid),
+                        "g_mag_std_a": s_a,
+                        "g_mag_std_b": s_b,
+                        "min_g_mag_std_ab": float(min(s_a, s_b)) if (np.isfinite(s_a) and np.isfinite(s_b)) else np.nan,
+                    }
+                )
+            multiplets_df = multiplets_df.merge(pd.DataFrame(std_rows), on="lens_source_id", how="left")
+            multiplets_df = multiplets_df.sort_values(
+                by=["is_color_consistent", "min_g_mag_std_ab", "hesiod_score_max", "g_mag_a"],
+                ascending=[False, False, False, True],
+                na_position="last",
+            ).reset_index(drop=True)
+
+            # Deduplicate bidirectional GravLens seed pairs within 2.5" on the sky
+            kept_rows: list[int] = []
+            seen_coords: list[tuple[float, float]] = []
+            for idx_m, r_m in enumerate(multiplets_df.itertuples(index=False)):
+                ra_m, dec_m = float(r_m.ra_center), float(r_m.dec_center)
+                cos_m = float(np.cos(np.deg2rad(dec_m)))
+                if all(
+                    np.hypot((ra_m - ra_p) * cos_m * 3600.0, (dec_m - dec_p) * 3600.0) > 2.5
+                    for ra_p, dec_p in seen_coords
+                ):
+                    kept_rows.append(idx_m)
+                    seen_coords.append((ra_m, dec_m))
+            multiplets_df = multiplets_df.iloc[kept_rows].reset_index(drop=True)
             keep_ids = set(multiplets_df["lens_source_id"])
             components_df = components_df[components_df["lens_source_id"].isin(keep_ids)].reset_index(drop=True)
 

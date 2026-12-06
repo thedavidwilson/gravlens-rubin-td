@@ -8,13 +8,19 @@ import matplotlib
 import numpy as np
 import pandas as pd
 
-from gravlens_rubin.astrometry import associate_alerts_to_components
+from gravlens_rubin.astrometry import associate_alerts_to_components, tangent_plane_offsets
 from gravlens_rubin.drw_model import (
+    MultiImageQuadFitResult,
     TimeDelayFitResult,
     clean_and_bin_lightcurve,
     predict_microlensing_component,
 )
-from gravlens_rubin.io_gaia import _filter_transit_split_components, prepare_gaia_epoch_lightcurve
+from gravlens_rubin.io_gaia import (
+    GAIA_EPOCH_ZERO_MJD,
+    _filter_transit_split_components,
+    prepare_gaia_epoch_lightcurve,
+)
+from gravlens_rubin.lens_mass import SIELensFitResult, evaluate_jacobian_and_parity
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
@@ -508,6 +514,505 @@ def render_joint_microlensing_panel(
     ax3.legend(loc="best", fontsize=7.1)
 
     fig.suptitle(f"{name} ({lens_source_id}) — {cohort_role}", fontsize=10.4, fontweight="bold", y=0.99)
+    fig.tight_layout()
+    fig.savefig(out_path, bbox_inches="tight")
+    plt.close(fig)
+    return out_path
+
+
+def build_multi_image_quad_lightcurve(
+    *,
+    lens_source_id: int,
+    gaia_obs_df: pd.DataFrame,
+    comp_df: pd.DataFrame,
+    rubin_sources_df: pd.DataFrame | None = None,
+    rubin_fp_df: pd.DataFrame | None = None,
+    max_images: int = 4,
+    gaia_bin_days: float = 2.0,
+    gaia_mad_sigma: float = 4.5,
+    match_radius_arcsec: float = 0.75,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Build an N-image (A, B, C, [D]) light curve + sky-plane astrometry table for a quad/triple lens.
+
+    Orders clean GravLens components brightest-first by G magnitude (dropping any 5th faint galaxy bulge
+    component when `max_images=4`, as in Q2237+0305) and computes tangent-plane (+E, +N) offsets in arcsec.
+    """
+    sub_comp = _filter_transit_split_components(
+        comp_df[comp_df["lens_source_id"] == int(lens_source_id)].copy()
+    )
+    if "n_obs" in sub_comp.columns:
+        sub_comp = sub_comp[sub_comp["n_obs"].fillna(0) >= 6].copy()
+    if sub_comp.empty:
+        return pd.DataFrame(columns=["mjd", "flux", "flux_err", "band", "component"]), pd.DataFrame()
+
+    ordered = (
+        sub_comp.sort_values(by=["g_mag", "g_flux"], ascending=[True, False], na_position="last")
+        .head(max_images)
+        .reset_index(drop=True)
+    )
+    labels = [chr(ord("A") + i) for i in range(len(ordered))]
+    ordered["label"] = labels
+
+    ra0 = float(ordered["ra"].mean())
+    dec0 = float(ordered["dec"].mean())
+    dx_arcsec, dy_arcsec = tangent_plane_offsets(
+        ordered["ra"].to_numpy(dtype=float),
+        ordered["dec"].to_numpy(dtype=float),
+        ra0,
+        dec0,
+    )
+    ordered["x_arcsec"] = dx_arcsec
+    ordered["y_arcsec"] = dy_arcsec
+    ordered["ra_ref"] = ra0
+    ordered["dec_ref"] = dec0
+
+    sub_obs = gaia_obs_df[gaia_obs_df["lens_source_id"] == int(lens_source_id)].copy()
+    lc_parts: list[pd.DataFrame] = []
+    for row in ordered.itertuples(index=False):
+        lbl = str(row.label)
+        cid = int(row.component_id)
+        c_obs = sub_obs[sub_obs["component_id"] == cid].copy()
+        if c_obs.empty and "source_id" in sub_obs.columns:
+            c_obs = sub_obs[sub_obs["source_id"] == int(row.source_id)].copy()
+        if c_obs.empty:
+            continue
+
+        cal_ok = c_obs["g_flux"].notna() & c_obs["g_flux_error"].notna() & (c_obs["g_flux_error"] > 0)
+        if int(cal_ok.sum()) >= 5 or "raw_g_flux" not in c_obs.columns:
+            use = c_obs.loc[cal_ok].copy()
+            f_col, e_col = "g_flux", "g_flux_error"
+        else:
+            raw_ok = c_obs["raw_g_flux"].notna() & c_obs["raw_g_flux_error"].notna() & (c_obs["raw_g_flux_error"] > 0)
+            use = c_obs.loc[raw_ok].copy()
+            f_col, e_col = "raw_g_flux", "raw_g_flux_error"
+
+        use = use[use["epoch"].notna()]
+        if use.empty:
+            continue
+        raw_part = pd.DataFrame(
+            {
+                "mjd": use["epoch"].to_numpy(dtype=float) + GAIA_EPOCH_ZERO_MJD,
+                "flux": use[f_col].to_numpy(dtype=float),
+                "flux_err": use[e_col].to_numpy(dtype=float),
+                "band": "Gaia_G",
+                "component": lbl,
+            }
+        )
+        binned_part = clean_and_bin_lightcurve(raw_part, mad_sigma=gaia_mad_sigma, bin_width_days=gaia_bin_days)
+        if not binned_part.empty:
+            lc_parts.append(binned_part)
+
+    # Attach any matched Rubin forced photometry across A..D
+    if (
+        rubin_sources_df is not None
+        and rubin_fp_df is not None
+        and not rubin_sources_df.empty
+        and not rubin_fp_df.empty
+        and "lens_source_id" in rubin_sources_df.columns
+    ):
+        r_src = rubin_sources_df[rubin_sources_df["lens_source_id"] == int(lens_source_id)].copy()
+        r_fp = rubin_fp_df[rubin_fp_df["lens_source_id"] == int(lens_source_id)].copy()
+        if not r_src.empty and not r_fp.empty and "diaObjectId" in r_src.columns and "diaObjectId" in r_fp.columns:
+            assoc = associate_alerts_to_components(r_src, ordered, match_radius_arcsec=match_radius_arcsec)
+            obj_map = dict(
+                zip(assoc["diaObjectId"].astype(str), assoc["matched_component_label"], strict=False)
+            )
+            f_col = "psfFlux" if "psfFlux" in r_fp.columns else "scienceFlux"
+            e_col = "psfFluxErr" if f_col == "psfFlux" else "scienceFluxErr"
+            if {f_col, e_col, "midpointMjdTai", "band"} <= set(r_fp.columns):
+                r_fp["component"] = r_fp["diaObjectId"].astype(str).map(obj_map)
+                valid_fp = (
+                    r_fp[r_fp["component"].isin(labels)]
+                    .rename(columns={"midpointMjdTai": "mjd", f_col: "flux", e_col: "flux_err"})
+                    .dropna(subset=["mjd", "flux", "flux_err", "band"])
+                )
+                if not valid_fp.empty:
+                    valid_fp = valid_fp.copy()
+                    valid_fp["band"] = "LSST_" + valid_fp["band"].astype(str).str.strip()
+                    rb = clean_and_bin_lightcurve(
+                        valid_fp[["mjd", "flux", "flux_err", "band", "component"]],
+                        mad_sigma=5.0,
+                        bin_width_days=0.5,
+                    )
+                    if not rb.empty:
+                        cnt = rb.groupby(["component", "band"])["mjd"].transform("count")
+                        rb = rb[cnt >= 2]
+                        if not rb.empty:
+                            lc_parts.append(rb)
+
+    full_lc = (
+        pd.concat(lc_parts, ignore_index=True).sort_values("mjd").reset_index(drop=True)
+        if lc_parts
+        else pd.DataFrame(columns=["mjd", "flux", "flux_err", "band", "component"])
+    )
+    return full_lc, ordered
+
+
+def render_quad_fermat_and_gp_panel(
+    *,
+    quad_lc: pd.DataFrame,
+    gp_res: MultiImageQuadFitResult,
+    sie_res: SIELensFitResult,
+    lens_source_id: int,
+    name: str,
+    known_label: str,
+    out_path: Path,
+) -> Path:
+    """Render 3-panel Joint N-Image Quad GP + SIE+Shear Fermat-Potential diagnostic figure."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(15.5, 4.5), dpi=150)
+
+    # Panel 1: Sky-plane SIE + Shear Critical Curve, Image Parities & Deflector Position
+    span = max(float(np.max(np.hypot(sie_res.image_x_arcsec, sie_res.image_y_arcsec))) * 1.65, 1.4)
+    gx = np.linspace(-span, span, 140)
+    gy = np.linspace(-span, span, 140)
+    xx, yy = np.meshgrid(gx, gy)
+    jac_grid, _, _ = evaluate_jacobian_and_parity(xx.ravel(), yy.ravel(), sie_res.params)
+    det_grid = (jac_grid[:, 0, 0] * jac_grid[:, 1, 1] - jac_grid[:, 0, 1] * jac_grid[:, 1, 0]).reshape(xx.shape)
+    ax1.contour(xx, yy, det_grid, levels=[0.0], colors="#d90429", linewidths=1.4, linestyles="--")
+
+    comp_colors = {"A": "#1d3557", "B": "#e63946", "C": "#2a9d8f", "D": "#7209b7"}
+    for idx, lbl in enumerate(sie_res.image_labels):
+        xi = float(sie_res.image_x_arcsec[idx])
+        yi = float(sie_res.image_y_arcsec[idx])
+        par = sie_res.parities[idx]
+        mu_i = float(sie_res.magnifications[idx])
+        mk = "o" if par == "MINIMUM" else "D"
+        ax1.scatter(
+            xi,
+            yi,
+            s=85,
+            marker=mk,
+            color=comp_colors.get(lbl, "#264653"),
+            edgecolors="black",
+            linewidths=0.9,
+            zorder=5,
+            label=f"{lbl}: {par[:3]} (μ={mu_i:+.1f})",
+        )
+        ax1.annotate(
+            lbl,
+            (xi, yi),
+            xytext=(5, 5),
+            textcoords="offset points",
+            fontsize=8.8,
+            fontweight="bold",
+        )
+
+    ax1.scatter(
+        sie_res.params.lens_x_arcsec,
+        sie_res.params.lens_y_arcsec,
+        marker="+",
+        s=110,
+        color="#fb8500",
+        linewidths=2.0,
+        zorder=6,
+        label=f"Lens (θ_E={sie_res.params.theta_e_arcsec:.2f}'')",
+    )
+    ax1.scatter(
+        sie_res.params.source_x_arcsec,
+        sie_res.params.source_y_arcsec,
+        marker="*",
+        s=95,
+        color="#ffb703",
+        edgecolors="black",
+        linewidths=0.6,
+        zorder=6,
+        label="Source β",
+    )
+    ax1.set_xlim(span, -span)  # Astronomy convention: East (+x) to the left
+    ax1.set_ylim(-span, span)
+    ax1.set_aspect("equal")
+    ax1.set_xlabel("ΔRA cos(δ) [arcsec, E left]", fontsize=8.8)
+    ax1.set_ylabel("ΔDec [arcsec, N up]", fontsize=8.8)
+    ax1.set_title(
+        f"SIE+γ Model | q={sie_res.params.axis_ratio_q:.2f}, γ={sie_res.params.shear_amp:.2f}, RMS={sie_res.astrometric_rms_mas:.1f} mas",
+        fontsize=8.9,
+        fontweight="bold",
+    )
+    ax1.grid(alpha=0.25, linestyle=":")
+    ax1.legend(loc="best", fontsize=6.8)
+
+    # Panel 2: Simultaneous N-Image Time-Shifted Light Curve Overlay
+    gaia_lc = quad_lc[quad_lc["band"] == "Gaia_G"].copy()
+    df_a = gaia_lc[gaia_lc["component"] == "A"]
+    med_a = float(df_a["flux"].median()) if not df_a.empty else 1.0
+    for lbl in gp_res.image_labels:
+        sub = gaia_lc[gaia_lc["component"] == lbl].sort_values("mjd")
+        if sub.empty:
+            continue
+        dt_shift = 0.0 if lbl == "A" else float(gp_res.delays_vs_a_days.get(f"A{lbl}", 0.0))
+        r_scale = 1.0 if lbl == "A" else max(float(gp_res.flux_ratios_vs_a.get(lbl, 1.0)), 0.08)
+        f_vals = sub["flux"].to_numpy(dtype=float)
+        e_vals = sub["flux_err"].to_numpy(dtype=float)
+        med_lbl = float(np.median(f_vals))
+        f_scaled = (f_vals - med_lbl) / r_scale + med_a
+        lbl_str = f"{lbl} (N={len(sub)})" if lbl == "A" else f"{lbl} ({-dt_shift:+.1f} d, r={r_scale:.2f})"
+        ax2.errorbar(
+            sub["mjd"].to_numpy(dtype=float) - dt_shift,
+            f_scaled,
+            yerr=e_vals / r_scale,
+            fmt="o" if lbl == "A" else "s",
+            ms=3.8,
+            color=comp_colors.get(lbl, "#333333"),
+            alpha=0.84,
+            elinewidth=0.8,
+            label=lbl_str,
+        )
+    ax2.set_xlabel("Shifted Gaia MJD (t − Δt_AX)", fontsize=8.8)
+    ax2.set_ylabel("Scaled Gaia G Flux (e⁻ / s, matched to A)", fontsize=8.8)
+    ax2.set_title(
+        f"Joint {len(gp_res.image_labels)}-Image GP ({gp_res.best_model.replace('_QUAD', '')}, ΔBIC={gp_res.delta_bic:+.1f})",
+        fontsize=8.9,
+        fontweight="bold",
+    )
+    ax2.grid(alpha=0.25, linestyle="--")
+    ax2.legend(loc="best", fontsize=7.0)
+
+    # Panel 3: Conditional Multi-Delay Profile LogL vs SIE+Shear Fermat Predictions
+    pair_colors = {"AB": "#e63946", "AC": "#2a9d8f", "AD": "#7209b7"}
+    for pair_key, prof in gp_res.conditional_profile_ll.items():
+        dt_fit = gp_res.delays_vs_a_days[pair_key]
+        dt_err = gp_res.delay_errs_vs_a_days[pair_key]
+        c_line = pair_colors.get(pair_key, "#1d3557")
+        ax3.plot(
+            gp_res.delay_grid,
+            prof,
+            lw=1.55,
+            color=c_line,
+            label=f"GP Δt_{pair_key} = {dt_fit:+.1f}±{dt_err:.1f} d",
+        )
+        ax3.axvline(dt_fit, color=c_line, ls="--", lw=1.1, alpha=0.85)
+        sie_pred = sie_res.predicted_delays_vs_a_days.get(pair_key, float("nan"))
+        if np.isfinite(sie_pred) and gp_res.delay_grid[0] <= sie_pred <= gp_res.delay_grid[-1]:
+            ax3.axvline(
+                sie_pred,
+                color=c_line,
+                ls=":",
+                lw=1.6,
+                alpha=0.9,
+                label=f"SIE Δt_{pair_key} (H0=70) = {sie_pred:+.1f} d",
+            )
+
+    ax3.axhline(0.0, color="gray", ls=":", lw=0.9)
+    ax3.set_xlabel("Trial Time Delay Δt_AX (days, + means A leads X)", fontsize=8.8)
+    ax3.set_ylabel("Conditional Δln L vs Null H0", fontsize=8.8)
+    ax3.set_title(
+        f"Multi-Delay Posteriors vs SIE Fermat | τ_DRW={gp_res.tau_days:.0f} d",
+        fontsize=8.9,
+        fontweight="bold",
+    )
+    ax3.grid(alpha=0.25, linestyle="--")
+    ax3.legend(loc="best", fontsize=6.7)
+
+    fig.suptitle(f"{known_label} — {name} ({lens_source_id})", fontsize=10.4, fontweight="bold", y=0.99)
+    fig.tight_layout()
+    fig.savefig(out_path, bbox_inches="tight")
+    plt.close(fig)
+    return out_path
+
+
+def render_h0_hierarchy_summary_panel(
+    *,
+    env_df: pd.DataFrame,
+    hier_res: object,
+    slope_tracks: dict[str, dict[str, np.ndarray]],
+    out_path: Path,
+) -> Path:
+    """Render 4-panel EPL + Legacy DR10 kappa_ext + Hierarchical (H_0, mu_{gamma'}) cosmology figure."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig, axes = plt.subplots(2, 2, figsize=(14.4, 10.2), dpi=160)
+    ax_env, ax_slope = axes[0, 0], axes[0, 1]
+    ax_2d, ax_h0 = axes[1, 0], axes[1, 1]
+
+    # Panel A: Legacy Survey DR10 120" External Convergence kappa_ext across Lenses vs Control Fields
+    ctrl_sub = env_df[env_df["is_control"].astype(bool) & env_df["has_dr10_coverage"].astype(bool)]
+    lens_sub = env_df[~env_df["is_control"].astype(bool)].sort_values("kappa_ext_mean", ascending=True)
+
+    if not ctrl_sub.empty:
+        ctrl_vals = ctrl_sub["kappa_ext_mean"].to_numpy(dtype=float)
+        c_p16, c_p84 = np.percentile(ctrl_vals, [16, 84])
+        ax_env.axvspan(c_p16, c_p84, color="#a8dadc", alpha=0.45, label=f"16 DR10 Controls 16–84% ([{c_p16:+.03f}, {c_p84:+.03f}])")
+    ax_env.axvline(0.0, color="#457b9d", ls="--", lw=1.1)
+
+    y_pos = np.arange(len(lens_sub))
+    k_means = lens_sub["kappa_ext_mean"].to_numpy(dtype=float)
+    k_sigs = lens_sub["kappa_ext_sigma"].to_numpy(dtype=float)
+    colors_env = ["#d62828" if v >= 0.065 else ("#f77f00" if v >= 0.025 else "#1d3557") for v in k_means]
+    for yi, km, ks, col, row_e in zip(y_pos, k_means, k_sigs, colors_env, lens_sub.itertuples(index=False), strict=True):
+        has_cov = bool(row_e.has_dr10_coverage)
+        ax_env.errorbar(
+            km,
+            yi,
+            xerr=ks,
+            fmt="o" if has_cov else "s",
+            color=col if has_cov else "#8d99ae",
+            ecolor=col if has_cov else "#8d99ae",
+            ms=6.5,
+            lw=1.5,
+            capsize=3,
+        )
+        n_txt = f"N120={int(row_e.n_gal_120)}, N45={int(row_e.n_gal_45)}" if has_cov else "no DR10"
+        ax_env.annotate(
+            f"  {km:+.03f}±{ks:.03f} ({n_txt})",
+            (km + ks, yi),
+            va="center",
+            fontsize=7.3,
+            color="#222222",
+        )
+    ax_env.set_yticks(y_pos)
+    ax_env.set_yticklabels(lens_sub["name"].astype(str).tolist(), fontsize=8.3)
+    ax_env.set_xlim(-0.09, max(0.56, float(np.max(k_means + k_sigs)) + 0.23))
+    ax_env.set_xlabel("External Convergence κ_ext (DESI Legacy DR10 R ∈ [3.5'', 120''])", fontsize=9.0)
+    ax_env.set_title("A. Legacy DR10 120'' Galaxy-Group Convergence κ_ext", fontsize=9.6, fontweight="bold")
+    ax_env.grid(alpha=0.25, linestyle=":")
+    ax_env.legend(loc="lower right", fontsize=7.5)
+
+    # Panel B: Radial Power-Law Density Slope gamma' + (1 - kappa_ext) Degeneracy Track
+    track_palette = ["#e63946", "#1d3557", "#2a9d8f"]
+    for idx_t, (lbl_t, tr) in enumerate(slope_tracks.items()):
+        col_t = track_palette[idx_t % len(track_palette)]
+        g_arr = tr["gamma_grid"]
+        ax_slope.plot(g_arr, tr["h0_nokappa"], ls=":", lw=1.5, color=col_t, alpha=0.65, label=f"{lbl_t} (κ_ext=0)")
+        ax_slope.plot(g_arr, tr["h0_kappadr10"], ls="-", lw=2.2, color=col_t, label=f"{lbl_t} (DR10 κ_ext={tr['kappa_ext']:+.03f})")
+    ax_slope.axhspan(67.4 - 0.5, 67.4 + 0.5, color="#457b9d", alpha=0.25, label="Planck 2018 (67.4±0.5)")
+    ax_slope.axhspan(73.0 - 1.0, 73.0 + 1.0, color="#e9c46a", alpha=0.35, label="SH0ES (73.0±1.0)")
+    ax_slope.axvline(2.0, color="gray", ls="--", lw=1.0, label="Isothermal (γ'=2.0)")
+    ax_slope.set_ylim(30.0, 148.0)
+    ax_slope.set_xlabel("3D Mass-Density Power-Law Slope γ'  [ρ(r) ∝ r^(−γ')]", fontsize=9.0)
+    ax_slope.set_ylabel("Implied H0 [km s⁻¹ Mpc⁻¹]", fontsize=9.0)
+    ax_slope.set_title("B. EPL Mass-Slope γ' & Mass-Sheet (1 − κ_ext) Scaling", fontsize=9.6, fontweight="bold")
+    ax_slope.grid(alpha=0.25, linestyle="--")
+    ax_slope.legend(loc="upper left", fontsize=7.1, ncol=2)
+
+    # Panel C: Joint 2D Hierarchical (H_0, mu_{gamma'}) Posterior Contours
+    h_grid = hier_res.h0_grid
+    u_grid = hier_res.mu_gamma_grid
+    # Convert 2D log posterior relative to peak into 68.3% (-1.15) and 95.4% (-3.09) Delta ln P levels
+    HH, UU = np.meshgrid(h_grid, u_grid, indexing="ij")
+    ax_2d.contourf(
+        HH,
+        UU,
+        hier_res.log_post_2d_slacs_prior,
+        levels=[-3.09, -1.15, 0.0],
+        colors=["#a8dadc", "#457b9d"],
+        alpha=0.75,
+    )
+    ax_2d.contour(
+        HH,
+        UU,
+        hier_res.log_post_2d_slacs_prior,
+        levels=[-3.09, -1.15],
+        colors="#1d3557",
+        linewidths=1.5,
+    )
+    ax_2d.contour(
+        HH,
+        UU,
+        hier_res.log_post_2d_flat_prior,
+        levels=[-3.09, -1.15],
+        colors="#e63946",
+        linestyles="--",
+        linewidths=1.35,
+    )
+    ax_2d.axvline(67.4, color="#2a9d8f", ls=":", lw=1.4, label="Planck 67.4")
+    ax_2d.axvline(73.0, color="#f4a261", ls="-.", lw=1.4, label="SH0ES 73.0")
+    ax_2d.axhline(2.0, color="gray", ls=":", lw=1.0)
+    ax_2d.scatter(
+        [hier_res.h0_slacs_median],
+        [hier_res.mu_gamma_slacs_median],
+        marker="*",
+        s=130,
+        color="#ffb703",
+        edgecolors="black",
+        zorder=6,
+        label=f"Joint EPL+κ_ext ({hier_res.h0_slacs_median:.1f}, μ_γ'={hier_res.mu_gamma_slacs_median:.2f})",
+    )
+    ax_2d.set_xlim(45.0, 110.0)
+    ax_2d.set_ylim(u_grid[0], u_grid[-1])
+    ax_2d.set_xlabel("Hubble Constant H0 [km s⁻¹ Mpc⁻¹]", fontsize=9.0)
+    ax_2d.set_ylabel("Population Mean Power-Law Slope μ_γ'", fontsize=9.0)
+    ax_2d.set_title("C. Joint (H0, μ_γ') Posterior (Solid: SLACS Prior, Dashed: Flat μ_γ')", fontsize=9.6, fontweight="bold")
+    ax_2d.grid(alpha=0.25, linestyle=":")
+    ax_2d.legend(loc="upper left", fontsize=7.4)
+
+    # Panel D: Individual Lens H0 Posteriors vs Combined Hierarchical Posterior
+    indiv_colors = ["#264653", "#e76f51", "#2a9d8f", "#6a4c93", "#f4a261", "#1982c4", "#8ac926", "#ff595e"]
+    active_idx = 0
+    for sp in hier_res.lens_posteriors:
+        if not sp.in_h0_hierarchy or sp.n_delays == 0:
+            continue
+        col_i = indiv_colors[active_idx % len(indiv_colors)]
+        active_idx += 1
+        err_lo = sp.h0_median - sp.h0_p16
+        err_hi = sp.h0_p84 - sp.h0_median
+        ax_h0.plot(
+            h_grid,
+            sp.posterior_h0_epl_kappadr10 / max(float(np.max(sp.posterior_h0_epl_kappadr10)), 1e-12) * 0.62,
+            lw=1.35,
+            alpha=0.82,
+            color=col_i,
+            label=f"{sp.known_label} ({sp.h0_median:.1f} +{err_hi:.1f}/−{err_lo:.1f})",
+        )
+
+    ax_h0.plot(
+        h_grid,
+        hier_res.h0_marginal_sie_nokappa / max(float(np.max(hier_res.h0_marginal_sie_nokappa)), 1e-12),
+        color="#8d99ae",
+        ls=":",
+        lw=1.8,
+        label=(
+            f"Naive Joint SIE (γ'=2, κ_ext=0): {hier_res.h0_sie_nokappa_median:.1f} "
+            f"+{hier_res.h0_sie_nokappa_p84 - hier_res.h0_sie_nokappa_median:.1f}/"
+            f"−{hier_res.h0_sie_nokappa_median - hier_res.h0_sie_nokappa_p16:.1f}"
+        ),
+    )
+    ax_h0.plot(
+        h_grid,
+        hier_res.h0_marginal_flat_prior / max(float(np.max(hier_res.h0_marginal_flat_prior)), 1e-12),
+        color="#e63946",
+        ls="--",
+        lw=2.0,
+        label=(
+            f"Joint EPL+κ_ext (Flat μ_γ'): {hier_res.h0_flat_median:.1f} "
+            f"+{hier_res.h0_flat_p84 - hier_res.h0_flat_median:.1f}/"
+            f"−{hier_res.h0_flat_median - hier_res.h0_flat_p16:.1f}"
+        ),
+    )
+    ax_h0.plot(
+        h_grid,
+        hier_res.h0_marginal_slacs_prior / max(float(np.max(hier_res.h0_marginal_slacs_prior)), 1e-12),
+        color="#1d3557",
+        ls="-",
+        lw=2.6,
+        label=(
+            f"Joint EPL+κ_ext (SLACS μ_γ'): {hier_res.h0_slacs_median:.1f} "
+            f"+{hier_res.h0_slacs_p84 - hier_res.h0_slacs_median:.1f}/"
+            f"−{hier_res.h0_slacs_median - hier_res.h0_slacs_p16:.1f}"
+        ),
+    )
+    ax_h0.fill_between(
+        h_grid,
+        0.0,
+        hier_res.h0_marginal_slacs_prior / max(float(np.max(hier_res.h0_marginal_slacs_prior)), 1e-12),
+        color="#457b9d",
+        alpha=0.22,
+    )
+    ax_h0.axvspan(67.4 - 0.5, 67.4 + 0.5, color="#2a9d8f", alpha=0.20)
+    ax_h0.axvspan(73.0 - 1.0, 73.0 + 1.0, color="#f4a261", alpha=0.22)
+    ax_h0.set_xlim(30.0, 120.0)
+    ax_h0.set_ylim(0.0, 1.12)
+    ax_h0.set_xlabel("Hubble Constant H0 [km s⁻¹ Mpc⁻¹]", fontsize=9.0)
+    ax_h0.set_ylabel("Peak-Normalized Posterior Density", fontsize=9.0)
+    ax_h0.set_title("D. Individual & Hierarchical Blind Gaia+Rubin H0 Posteriors", fontsize=9.6, fontweight="bold")
+    ax_h0.grid(alpha=0.25, linestyle="--")
+    ax_h0.legend(loc="upper right", fontsize=7.0)
+
+    fig.suptitle(
+        "Power-Law (EPL + Shear) + DESI Legacy DR10 Group Convergence (κ_ext) Hierarchical H0 Inference",
+        fontsize=11.2,
+        fontweight="bold",
+        y=0.995,
+    )
     fig.tight_layout()
     fig.savefig(out_path, bbox_inches="tight")
     plt.close(fig)

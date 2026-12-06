@@ -19,10 +19,12 @@ from gravlens_rubin.astrometry import (
     tangent_plane_offsets,
 )
 from gravlens_rubin.config import load_config
+from gravlens_rubin.cosmology import LensCosmologyInput, run_hierarchical_h0_inference
 from gravlens_rubin.drw_model import (
     clean_and_bin_lightcurve,
     fit_blended_echo_drw,
     fit_microlensed_multiband_drw,
+    fit_multi_image_quad_drw,
     fit_resolved_multiband_drw,
     simulate_lensed_multiband_lightcurve,
 )
@@ -48,11 +50,24 @@ from gravlens_rubin.io_legacy import (
     unpack_cutout_fits_bytes,
 )
 from gravlens_rubin.io_rubin import FinkLSSTClient, build_pitt_google_xmatch_sql
+from gravlens_rubin.lens_environment import (
+    DEFAULT_CONTROL_SIGHTLINES,
+    calibrate_kappa_ext_catalog,
+    fetch_environment_tractor_boxes,
+)
+from gravlens_rubin.lens_mass import (
+    build_epl_fermat_slope_curve,
+    fit_sie_shear_astrometry,
+    infer_h0_from_delay,
+)
 from gravlens_rubin.physics_plots import (
     build_joint_gaia_rubin_lightcurve,
+    build_multi_image_quad_lightcurve,
     compute_shifted_overlap_and_corr,
     render_gaia_epoch_delay_panel,
+    render_h0_hierarchy_summary_panel,
     render_joint_microlensing_panel,
+    render_quad_fermat_and_gp_panel,
 )
 from gravlens_rubin.stamps import (
     compute_stamp_metrics,
@@ -1346,32 +1361,53 @@ def fetch_legacy_dr10(
     ] = Path("data/raw/legacy_dr10_cutouts"),
     pixscale: Annotated[float, typer.Option("--pixscale", help="Cutout pixel scale (arcsec/pix)")] = 0.20,
     size_pix: Annotated[int, typer.Option("--size-pix", help="Cutout width in pixels")] = 60,
+    tractor_only: Annotated[
+        bool, typer.Option("--tractor-only", help="Fast parallel Tractor/unWISE screening without FITS cutouts")
+    ] = False,
 ) -> None:
     """Fetch DESI Legacy Survey DR10 Tractor catalogs and coadd/model/residual FITS cutouts."""
+    from concurrent.futures import ThreadPoolExecutor
+
     cfg = load_config(config)
     cfg.ensure_directories()
     mult_df = pd.read_parquet(cfg.resolve_path(multiplets))
     c_dir = cfg.resolve_path(cutouts_dir)
-    c_dir.mkdir(parents=True, exist_ok=True)
+    if not tractor_only:
+        c_dir.mkdir(parents=True, exist_ok=True)
     t_path = cfg.resolve_path(tractor_out)
 
     tractor_frames: list[pd.DataFrame] = []
     n_cutouts = 0
-    with LegacySurveyDR10Client() as client:
-        for row in mult_df.itertuples(index=False):
-            lid = int(row.lens_source_id)
-            ra_mid = 0.5 * (float(row.ra_a) + float(row.ra_b))
-            dec_mid = 0.5 * (float(row.dec_a) + float(row.dec_b))
-            t_df = client.fetch_tractor_box(ra_mid, dec_mid, half_size_arcsec=8.0, lens_source_id=lid)
-            if not t_df.empty:
-                tractor_frames.append(t_df)
-            for layer in ("ls-dr10", "ls-dr10-model", "ls-dr10-resid"):
-                raw_fits = client.fetch_cutout_fits(
-                    ra_mid, dec_mid, layer=layer, pixscale_arcsec=pixscale, size_pix=size_pix
-                )
-                if raw_fits and len(raw_fits) > 500:
-                    (c_dir / f"{lid}_{layer}.fits").write_bytes(raw_fits)
-                    n_cutouts += 1
+    if tractor_only:
+        def _fetch_one(r_tup: tuple[int, float, float]) -> pd.DataFrame:
+            lid_i, ra_i, dec_i = r_tup
+            with LegacySurveyDR10Client(timeout_seconds=25.0) as sub_client:
+                return sub_client.fetch_tractor_box(ra_i, dec_i, half_size_arcsec=8.0, lens_source_id=lid_i)
+
+        tasks = [
+            (int(r.lens_source_id), 0.5 * (float(r.ra_a) + float(r.ra_b)), 0.5 * (float(r.dec_a) + float(r.dec_b)))
+            for r in mult_df.itertuples(index=False)
+        ]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for t_df in pool.map(_fetch_one, tasks):
+                if not t_df.empty:
+                    tractor_frames.append(t_df)
+    else:
+        with LegacySurveyDR10Client() as client:
+            for row in mult_df.itertuples(index=False):
+                lid = int(row.lens_source_id)
+                ra_mid = 0.5 * (float(row.ra_a) + float(row.ra_b))
+                dec_mid = 0.5 * (float(row.dec_a) + float(row.dec_b))
+                t_df = client.fetch_tractor_box(ra_mid, dec_mid, half_size_arcsec=8.0, lens_source_id=lid)
+                if not t_df.empty:
+                    tractor_frames.append(t_df)
+                for layer in ("ls-dr10", "ls-dr10-model", "ls-dr10-resid"):
+                    raw_fits = client.fetch_cutout_fits(
+                        ra_mid, dec_mid, layer=layer, pixscale_arcsec=pixscale, size_pix=size_pix
+                    )
+                    if raw_fits and len(raw_fits) > 500:
+                        (c_dir / f"{lid}_{layer}.fits").write_bytes(raw_fits)
+                        n_cutouts += 1
 
     all_tractor = pd.concat(tractor_frames, ignore_index=True) if tractor_frames else pd.DataFrame()
     t_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1751,6 +1787,645 @@ def fit_joint_12yr(
         )
     console.print(tbl)
     console.print(f"[green]Saved {len(out_df)} joint 12-year microlensed GP fits -> {out_path}[/green]")
+
+
+@app.command("fit-quad-systems")
+def fit_quad_systems(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    manifest_csv: Annotated[
+        Path, typer.Option("--manifest", help="Quadruple lens manifest CSV")
+    ] = Path("configs/southern_quads_manifest.csv"),
+    output: Annotated[
+        Path, typer.Option("--output", "-o", help="Output Parquet for joint N-image GP + SIE Fermat fits")
+    ] = Path("data/processed/quad_multi_image_sie_fits.parquet"),
+    plots_dir: Annotated[
+        Path, typer.Option("--plots-dir", help="Output directory for 3-panel Quad SIE+GP figures")
+    ] = Path("outputs/physics_check/quad_sie_gp"),
+) -> None:
+    """Fit simultaneous N-image (A+B+C+D) microlensed DRW GPs and SIE+shear Fermat models on quads."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
+    manifest = pd.read_csv(cfg.resolve_path(manifest_csv))
+
+    comp_files = sorted(raw_dir.glob("gaia*_components.parquet"))
+    obs_files = sorted(raw_dir.glob("gaia*_observations.parquet"))
+    src_files = sorted(raw_dir.glob("rubin*_sources.parquet"))
+    fp_files = [
+        p for p in sorted(raw_dir.glob("rubin*.parquet")) if ("_fp.parquet" in p.name or "forced_phot" in p.name)
+    ]
+
+    comp_df = (
+        pd.concat([pd.read_parquet(p) for p in comp_files], ignore_index=True).drop_duplicates(
+            subset=["lens_source_id", "source_id"]
+        )
+        if comp_files
+        else pd.DataFrame()
+    )
+    obs_df = (
+        pd.concat([pd.read_parquet(p) for p in obs_files], ignore_index=True).drop_duplicates(
+            subset=["lens_source_id", "source_id", "observation_id"]
+        )
+        if obs_files
+        else pd.DataFrame()
+    )
+    rubin_src_df = (
+        pd.concat([pd.read_parquet(p) for p in src_files], ignore_index=True).drop_duplicates(
+            subset=["lens_source_id", "diaSourceId"]
+        )
+        if src_files
+        else pd.DataFrame()
+    )
+    rubin_fp_df = (
+        pd.concat([pd.read_parquet(p) for p in fp_files], ignore_index=True).drop_duplicates(
+            subset=["lens_source_id", "diaObjectId", "midpointMjdTai", "band"]
+        )
+        if fp_files
+        else pd.DataFrame()
+    )
+
+    p_dir = cfg.resolve_path(plots_dir)
+    p_dir.mkdir(parents=True, exist_ok=True)
+    rows: list[dict[str, object]] = []
+
+    for row in manifest.itertuples(index=False):
+        lid = int(row.lens_source_id)
+        name = str(row.name)
+        known_label = str(row.known_label)
+        z_d = float(row.z_lens) if pd.notna(getattr(row, "z_lens", np.nan)) else None
+        z_s = float(row.z_source) if pd.notna(getattr(row, "z_source", np.nan)) else None
+        d_bound = float(row.delay_bound_days) if pd.notna(getattr(row, "delay_bound_days", np.nan)) else 180.0
+
+        quad_lc, astrom_df = build_multi_image_quad_lightcurve(
+            lens_source_id=lid,
+            gaia_obs_df=obs_df,
+            comp_df=comp_df,
+            rubin_sources_df=rubin_src_df,
+            rubin_fp_df=rubin_fp_df,
+            max_images=4,
+        )
+        if len(astrom_df) < 3 or quad_lc.empty:
+            continue
+
+        lens_prior: tuple[float, float] | None = None
+        if pd.notna(getattr(row, "ra_lens_deg", np.nan)) and pd.notna(getattr(row, "dec_lens_deg", np.nan)):
+            lx, ly = tangent_plane_offsets(
+                np.array([float(row.ra_lens_deg)]),
+                np.array([float(row.dec_lens_deg)]),
+                float(astrom_df["ra_ref"].iloc[0]),
+                float(astrom_df["dec_ref"].iloc[0]),
+            )
+            lens_prior = (float(lx[0]), float(ly[0]))
+
+        sie_res = fit_sie_shear_astrometry(
+            astrom_df["x_arcsec"].to_numpy(dtype=float),
+            astrom_df["y_arcsec"].to_numpy(dtype=float),
+            image_labels=tuple(astrom_df["label"].astype(str).tolist()),
+            image_fluxes=astrom_df["g_flux"].to_numpy(dtype=float),
+            lens_pos_prior_arcsec=lens_prior,
+            lens_pos_sigma_arcsec=0.08 if lens_prior is not None else 0.30,
+            z_lens=z_d,
+            z_source=z_s,
+            h0_fiducial=70.0,
+        )
+
+        f0 = max(float(astrom_df["g_flux"].iloc[0]), 1e-3)
+        init_ratios = {
+            str(r_c.label): float(r_c.g_flux) / f0
+            for r_c in astrom_df.iloc[1:].itertuples(index=False)
+            if pd.notna(r_c.g_flux)
+        }
+        grid_steps = max(int(round(d_bound * 2.0)) + 1, 181)
+        gp_res = fit_multi_image_quad_drw(
+            quad_lc,
+            delay_min_days=-d_bound,
+            delay_max_days=d_bound,
+            delay_grid_steps=grid_steps,
+            initial_flux_ratios=init_ratios,
+            min_epochs_per_image=4,
+        )
+
+        render_quad_fermat_and_gp_panel(
+            quad_lc=quad_lc,
+            gp_res=gp_res,
+            sie_res=sie_res,
+            lens_source_id=lid,
+            name=name,
+            known_label=known_label,
+            out_path=p_dir / f"{lid}_quad_sie_gp.png",
+        )
+
+        # Evaluate H0 on the highest-SNR non-zero delay pair when (z_d, z_s) are available
+        best_h0, best_h0_err, h0_pair = float("nan"), float("nan"), ""
+        if z_d is not None and z_s is not None:
+            best_snr = 0.0
+            for pk, dt_val in gp_res.delays_vs_a_days.items():
+                dt_err = gp_res.delay_errs_vs_a_days.get(pk, float("nan"))
+                dphi = sie_res.delta_fermat_vs_a_arcsec2.get(pk, float("nan"))
+                if np.isfinite(dt_err) and dt_err > 0 and abs(dt_val) >= 3.0 and abs(dt_val) / dt_err > best_snr:
+                    h0_try, h0_e_try = infer_h0_from_delay(dt_val, dt_err, dphi, z_d, z_s)
+                    if np.isfinite(h0_try) and 20.0 <= h0_try <= 180.0:
+                        best_snr = abs(dt_val) / dt_err
+                        best_h0, best_h0_err, h0_pair = h0_try, h0_e_try, pk
+
+        rows.append(
+            {
+                "lens_source_id": lid,
+                "name": name,
+                "known_label": known_label,
+                "n_images_sie": len(sie_res.image_labels),
+                "n_images_gp": len(gp_res.image_labels),
+                "parities": ",".join(f"{lbl}:{p[:3]}" for lbl, p in zip(sie_res.image_labels, sie_res.parities, strict=True)),
+                "theta_e_arcsec": sie_res.params.theta_e_arcsec,
+                "axis_ratio_q": sie_res.params.axis_ratio_q,
+                "shear_amp": sie_res.params.shear_amp,
+                "astrom_rms_mas": sie_res.astrometric_rms_mas,
+                "best_gp_model": gp_res.best_model,
+                "dt_ab_days": gp_res.delays_vs_a_days.get("AB", float("nan")),
+                "dt_ab_err": gp_res.delay_errs_vs_a_days.get("AB", float("nan")),
+                "sie_dt_ab_days": sie_res.predicted_delays_vs_a_days.get("AB", float("nan")),
+                "dt_ac_days": gp_res.delays_vs_a_days.get("AC", float("nan")),
+                "dt_ac_err": gp_res.delay_errs_vs_a_days.get("AC", float("nan")),
+                "sie_dt_ac_days": sie_res.predicted_delays_vs_a_days.get("AC", float("nan")),
+                "dt_ad_days": gp_res.delays_vs_a_days.get("AD", float("nan")),
+                "dt_ad_err": gp_res.delay_errs_vs_a_days.get("AD", float("nan")),
+                "sie_dt_ad_days": sie_res.predicted_delays_vs_a_days.get("AD", float("nan")),
+                "static_delta_bic": gp_res.static_delta_bic,
+                "micro_delta_bic": gp_res.micro_delta_bic,
+                "best_delta_bic": gp_res.delta_bic,
+                "h0_pair": h0_pair,
+                "h0_kms_mpc": best_h0,
+                "h0_err_kms_mpc": best_h0_err,
+            }
+        )
+
+    out_df = pd.DataFrame(rows)
+    out_path = cfg.resolve_path(output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_df.to_parquet(out_path, index=False)
+
+    tbl = Table(title="Joint N-Image (A+B+C+D) Quad GP + SIE+Shear Fermat Lens Models")
+    for col in (
+        "known_label",
+        "n_images_gp",
+        "theta_e_arcsec",
+        "astrom_rms_mas",
+        "best_gp_model",
+        "dt_ab_days",
+        "dt_ac_days",
+        "dt_ad_days",
+        "best_delta_bic",
+    ):
+        tbl.add_column(col)
+    def _fmt_dt(row_dict: dict[str, object], k_val: str, k_err: str) -> str:
+        v, e = float(row_dict[k_val]), float(row_dict[k_err])
+        return f"{v:+.1f}±{e:.1f}" if np.isfinite(v) else "—"
+
+    for r in rows:
+        tbl.add_row(
+            str(r["known_label"]),
+            f"{r['n_images_gp']}/{r['n_images_sie']}",
+            f"{float(r['theta_e_arcsec']):.2f}''",
+            f"{float(r['astrom_rms_mas']):.1f}",
+            str(r["best_gp_model"]).replace("_QUAD", ""),
+            _fmt_dt(r, "dt_ab_days", "dt_ab_err"),
+            _fmt_dt(r, "dt_ac_days", "dt_ac_err"),
+            _fmt_dt(r, "dt_ad_days", "dt_ad_err"),
+            f"{float(r['best_delta_bic']):+.1f}",
+        )
+    console.print(tbl)
+    console.print(f"[green]Saved {len(out_df)} joint N-image quad + SIE fits -> {out_path}[/green]")
+
+
+@app.command("fetch-zero-pm-doubles")
+def fetch_zero_pm_doubles(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    limit_per_prong: Annotated[int, typer.Option("--limit", help="Max TAP rows per B-tree prong")] = 4500,
+    min_sep: Annotated[float, typer.Option("--min-sep", help="Minimum A-B separation (arcsec)")] = 0.40,
+    max_sep: Annotated[float, typer.Option("--max-sep", help="Maximum A-B separation (arcsec)")] = 2.50,
+    max_delta_g: Annotated[float, typer.Option("--max-delta-g", help="Max |G_B - G_A| mag")] = 2.00,
+    min_both_std: Annotated[float, typer.Option("--min-both-std", help="Min g_mag_std on both A & B in Prong 7A")] = 0.048,
+    components_out: Annotated[
+        Path, typer.Option("--components-out", help="Output components Parquet")
+    ] = Path("data/raw/gaia_sweep7_components.parquet"),
+    multiplets_out: Annotated[
+        Path, typer.Option("--multiplets-out", help="Output multiplets Parquet")
+    ] = Path("data/raw/gaia_sweep7_multiplets.parquet"),
+) -> None:
+    """Sweep #7: Fetch all-South extragalactic zero-PM compact doubles (scored + unscored dual-variable)."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    comp_path = cfg.resolve_path(components_out)
+    mult_path = cfg.resolve_path(multiplets_out)
+    with GaiaGravLensClient(cfg.gaia) as client:
+        comp_df, mult_df = client.fetch_zero_pm_double_candidates(
+            limit_per_prong=limit_per_prong,
+            min_sep_arcsec=min_sep,
+            max_sep_arcsec=max_sep,
+            max_delta_g_mag=max_delta_g,
+            min_both_g_mag_std=min_both_std,
+            filter_zero_pm=True,
+            components_out=comp_path,
+            multiplets_out=mult_path,
+        )
+    console.print(
+        f"[green]Sweep #7 zero-PM compact doubles: {len(mult_df)} multiplets ({len(comp_df)} components) -> {mult_path}[/green]"
+    )
+
+
+@app.command("fetch-dr10-env120")
+def fetch_dr10_env120(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    manifest_csv: Annotated[
+        Path, typer.Option("--manifest", help="Time-delay cosmology manifest CSV")
+    ] = Path("configs/time_delay_cosmology_manifest.csv"),
+    env_cache: Annotated[
+        Path, typer.Option("--env-cache", help="Output 120'' Legacy DR10 Tractor catalog Parquet")
+    ] = Path("data/raw/legacy_dr10_env120_tractor.parquet"),
+) -> None:
+    """Fetch 244''x244'' DESI Legacy Survey DR10 Tractor catalogs for target lenses and 16 control fields."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    manifest = pd.read_csv(cfg.resolve_path(manifest_csv))
+    sightlines: list[dict[str, object]] = [
+        {
+            "lens_source_id": int(r.lens_source_id),
+            "name": str(r.known_label),
+            "ra_deg": float(r.ra_lens_deg),
+            "dec_deg": float(r.dec_lens_deg),
+            "is_control": False,
+        }
+        for r in manifest.itertuples(index=False)
+    ] + [
+        {
+            "lens_source_id": int(cid),
+            "name": str(cname),
+            "ra_deg": float(cra),
+            "dec_deg": float(cdec),
+            "is_control": True,
+        }
+        for cid, cname, cra, cdec in DEFAULT_CONTROL_SIGHTLINES
+    ]
+    cache_path = cfg.resolve_path(env_cache)
+    existing_frames: list[pd.DataFrame] = []
+    cached_ids: set[int] = set()
+    if cache_path.exists():
+        old_df = pd.read_parquet(cache_path)
+        if not old_df.empty and "lens_source_id" in old_df.columns:
+            existing_frames.append(old_df)
+            cached_ids = set(old_df["lens_source_id"].astype(int).unique().tolist())
+    missing_sightlines = [s for s in sightlines if int(s["lens_source_id"]) not in cached_ids]
+    if missing_sightlines:
+        tractor_by_id = fetch_environment_tractor_boxes(missing_sightlines, half_size_arcsec=122.0, timeout_seconds=25.0)
+        existing_frames.extend([df for df in tractor_by_id.values() if not df.empty])
+    if not existing_frames:
+        raise typer.Exit(code=1)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    merged = pd.concat(existing_frames, ignore_index=True)
+    merged.to_parquet(cache_path, index=False)
+    n_covered = int(merged["lens_source_id"].nunique())
+    console.print(
+        f"[green]Cached {len(merged)} Tractor sources across {n_covered}/{len(sightlines)} sightlines -> {cache_path}[/green]"
+    )
+
+
+@app.command("infer-h0-hierarchy")
+def infer_h0_hierarchy(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    manifest_csv: Annotated[
+        Path, typer.Option("--manifest", help="Time-delay cosmology manifest CSV")
+    ] = Path("configs/time_delay_cosmology_manifest.csv"),
+    env_cache: Annotated[
+        Path, typer.Option("--env-cache", help="Cached 120'' Legacy DR10 Tractor catalog Parquet")
+    ] = Path("data/raw/legacy_dr10_env120_tractor.parquet"),
+    env_output: Annotated[
+        Path, typer.Option("--env-output", help="Output calibrated kappa_ext Parquet")
+    ] = Path("data/processed/lens_environment_kappa_ext.parquet"),
+    output: Annotated[
+        Path, typer.Option("--output", "-o", help="Output lens H0 posteriors Parquet")
+    ] = Path("data/processed/hierarchical_h0_lens_posteriors.parquet"),
+    summary_json: Annotated[
+        Path, typer.Option("--summary-json", help="Output hierarchical cosmology JSON")
+    ] = Path("data/processed/hierarchical_h0_summary.json"),
+    plots_dir: Annotated[
+        Path, typer.Option("--plots-dir", help="Output directory for 4-panel hierarchical cosmology plot")
+    ] = Path("outputs/physics_check/h0_hierarchy"),
+    refresh_dr10: Annotated[
+        bool, typer.Option("--refresh-dr10", help="Re-query Legacy Survey DR10 120'' fields even if cached")
+    ] = False,
+) -> None:
+    """Measure Legacy DR10 120'' kappa_ext and run EPL + shear hierarchical (H0, mu_gamma') inference."""
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
+    manifest = pd.read_csv(cfg.resolve_path(manifest_csv))
+
+    comp_files = sorted(raw_dir.glob("gaia*_components.parquet"))
+    comp_df = (
+        pd.concat([pd.read_parquet(p) for p in comp_files], ignore_index=True).drop_duplicates(
+            subset=["lens_source_id", "source_id"]
+        )
+        if comp_files
+        else pd.DataFrame()
+    )
+
+    sightlines: list[dict[str, object]] = []
+    for row in manifest.itertuples(index=False):
+        sightlines.append(
+            {
+                "lens_source_id": int(row.lens_source_id),
+                "name": str(row.known_label),
+                "ra_deg": float(row.ra_lens_deg),
+                "dec_deg": float(row.dec_lens_deg),
+                "is_control": False,
+            }
+        )
+    for cid, cname, cra, cdec in DEFAULT_CONTROL_SIGHTLINES:
+        sightlines.append(
+            {
+                "lens_source_id": int(cid),
+                "name": str(cname),
+                "ra_deg": float(cra),
+                "dec_deg": float(cdec),
+                "is_control": True,
+            }
+        )
+
+    cache_path = cfg.resolve_path(env_cache)
+    tractor_by_id: dict[int, pd.DataFrame] = {}
+    if cache_path.exists() and not refresh_dr10:
+        cached_df = pd.read_parquet(cache_path)
+        for sid, grp in cached_df.groupby("lens_source_id"):
+            tractor_by_id[int(sid)] = grp.reset_index(drop=True)
+        console.print(f"[cyan]Loaded cached 120'' DR10 Tractor environment catalog ({len(cached_df)} rows)[/cyan]")
+    else:
+        console.print(f"[cyan]Querying DESI Legacy Survey DR10 120'' boxes across {len(sightlines)} sightlines...[/cyan]")
+        tractor_by_id = fetch_environment_tractor_boxes(sightlines, half_size_arcsec=122.0)
+        non_empty = [df for df in tractor_by_id.values() if not df.empty]
+        if non_empty:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            merged_env = pd.concat(non_empty, ignore_index=True)
+            merged_env.to_parquet(cache_path, index=False)
+            console.print(f"[green]Cached {len(merged_env)} DR10 120'' Tractor sources -> {cache_path}[/green]")
+
+    env_estimates = calibrate_kappa_ext_catalog(sightlines, tractor_by_id)
+    env_rows = [
+        {
+            "lens_source_id": e.lens_source_id,
+            "name": e.name,
+            "is_control": e.is_control,
+            "ra_deg": e.ra_deg,
+            "dec_deg": e.dec_deg,
+            "has_dr10_coverage": e.has_dr10_coverage,
+            "n_gal_120": e.n_gal_120,
+            "n_gal_45": e.n_gal_45,
+            "w_inv_theta": e.w_inv_theta,
+            "w_lum_inv_theta": e.w_lum_inv_theta,
+            "kappa_raw_sis": e.kappa_raw_sis,
+            "zeta_n120": e.zeta_n120,
+            "zeta_inv_theta": e.zeta_inv_theta,
+            "kappa_ext_mean": e.kappa_ext_mean,
+            "kappa_ext_sigma": e.kappa_ext_sigma,
+            "brightest_neighbor_sep_arcsec": e.brightest_neighbor_sep_arcsec,
+            "brightest_neighbor_mag_z": e.brightest_neighbor_mag_z,
+            "environment_class": e.environment_class,
+        }
+        for e in env_estimates
+    ]
+    env_df = pd.DataFrame(env_rows)
+    env_out_path = cfg.resolve_path(env_output)
+    env_out_path.parent.mkdir(parents=True, exist_ok=True)
+    env_df.to_parquet(env_out_path, index=False)
+    env_map = {e.lens_source_id: e for e in env_estimates}
+
+    lens_inputs: list[LensCosmologyInput] = []
+    slope_tracks: dict[str, dict[str, np.ndarray | float]] = {}
+    g_track_grid = np.linspace(1.70, 2.30, 25)
+
+    for row in manifest.itertuples(index=False):
+        lid = int(row.lens_source_id)
+        sub_c = _filter_transit_split_components(comp_df[comp_df["lens_source_id"] == lid].copy())
+        if "n_obs" in sub_c.columns:
+            sub_c = sub_c[sub_c["n_obs"].fillna(0) >= 6].copy()
+        ordered = (
+            sub_c.sort_values(by=["g_mag", "g_flux"], ascending=[True, False], na_position="last")
+            .head(4)
+            .reset_index(drop=True)
+        )
+        if len(ordered) < 2:
+            continue
+        labels = tuple(chr(ord("A") + i) for i in range(len(ordered)))
+        ra0, dec0 = float(ordered["ra"].mean()), float(ordered["dec"].mean())
+        x_obs, y_obs = tangent_plane_offsets(
+            ordered["ra"].to_numpy(dtype=float),
+            ordered["dec"].to_numpy(dtype=float),
+            ra0,
+            dec0,
+        )
+        lx, ly = tangent_plane_offsets(
+            np.array([float(row.ra_lens_deg)]),
+            np.array([float(row.dec_lens_deg)]),
+            ra0,
+            dec0,
+        )
+        lens_prior = (float(lx[0]), float(ly[0]))
+
+        delays_obs: dict[str, float] = {}
+        errs_obs: dict[str, float] = {}
+        for pk, col_v, col_e in (
+            ("AB", "dt_ab_days", "dt_ab_err"),
+            ("AC", "dt_ac_days", "dt_ac_err"),
+            ("AD", "dt_ad_days", "dt_ad_err"),
+        ):
+            val = getattr(row, col_v, np.nan)
+            err = getattr(row, col_e, np.nan)
+            if pd.notna(val) and pd.notna(err) and pk[-1] in labels:
+                delays_obs[pk] = float(val)
+                errs_obs[pk] = float(err)
+
+        env_e = env_map[lid]
+        in_hier = str(getattr(row, "in_h0_hierarchy", "True")).strip().lower() in ("true", "1", "yes")
+        excl_str = "" if pd.isna(getattr(row, "exclusion_reason", np.nan)) else str(row.exclusion_reason)
+
+        lens_inp = LensCosmologyInput(
+            lens_source_id=lid,
+            name=str(row.name),
+            known_label=str(row.known_label),
+            image_labels=labels,
+            image_x_arcsec=x_obs,
+            image_y_arcsec=y_obs,
+            image_fluxes=ordered["g_flux"].to_numpy(dtype=float),
+            lens_pos_prior_arcsec=lens_prior,
+            lens_pos_sigma_arcsec=float(row.lens_pos_sigma_arcsec),
+            z_lens=float(row.z_lens),
+            z_lens_sigma=float(row.z_lens_sigma),
+            z_source=float(row.z_source),
+            z_source_sigma=float(row.z_source_sigma),
+            measured_delays_vs_a_days=delays_obs,
+            measured_delay_errs_days=errs_obs,
+            kappa_ext_mean=env_e.kappa_ext_mean,
+            kappa_ext_sigma=env_e.kappa_ext_sigma,
+            in_h0_hierarchy=in_hier,
+            exclusion_reason=excl_str,
+        )
+        lens_inputs.append(lens_inp)
+
+        if lid in (4830236636170244480, 3541826024524572544, 3711531005707407104):
+            pk_ref = "AD" if "AD" in delays_obs else "AB"
+            curves_tr = build_epl_fermat_slope_curve(
+                x_obs,
+                y_obs,
+                g_track_grid,
+                image_labels=labels,
+                image_fluxes=ordered["g_flux"].to_numpy(dtype=float),
+                lens_pos_prior_arcsec=lens_prior,
+                lens_pos_sigma_arcsec=float(row.lens_pos_sigma_arcsec),
+            )
+            h0_no_k = np.array(
+                [
+                    infer_h0_from_delay(
+                        delays_obs[pk_ref],
+                        errs_obs[pk_ref],
+                        float(dphi_k),
+                        float(row.z_lens),
+                        float(row.z_source),
+                        kappa_ext=0.0,
+                    )[0]
+                    for dphi_k in curves_tr[pk_ref]
+                ]
+            )
+            slope_tracks[str(row.known_label)] = {
+                "gamma_grid": g_track_grid,
+                "h0_nokappa": h0_no_k,
+                "h0_kappadr10": (1.0 - env_e.kappa_ext_mean) * h0_no_k,
+                "kappa_ext": env_e.kappa_ext_mean,
+            }
+
+    hier = run_hierarchical_h0_inference(lens_inputs)
+
+    p_dir = cfg.resolve_path(plots_dir)
+    p_dir.mkdir(parents=True, exist_ok=True)
+    plot_path = render_h0_hierarchy_summary_panel(
+        env_df=env_df,
+        hier_res=hier,
+        slope_tracks=slope_tracks,
+        out_path=p_dir / "joint_h0_hierarchy_4panel.png",
+    )
+
+    lens_rows = []
+    for sp in hier.lens_posteriors:
+        env_e = env_map[sp.lens_source_id]
+        lens_rows.append(
+            {
+                "lens_source_id": sp.lens_source_id,
+                "name": sp.name,
+                "known_label": sp.known_label,
+                "n_images": sp.n_images,
+                "n_delays": sp.n_delays,
+                "in_h0_hierarchy": sp.in_h0_hierarchy,
+                "exclusion_reason": sp.exclusion_reason,
+                "theta_e_iso_arcsec": sp.theta_e_iso_arcsec,
+                "astrom_rms_iso_mas": sp.astrom_rms_iso_mas,
+                "n_gal_120": env_e.n_gal_120,
+                "n_gal_45": env_e.n_gal_45,
+                "zeta_n120": env_e.zeta_n120,
+                "kappa_ext_mean": sp.kappa_ext_mean,
+                "kappa_ext_sigma": sp.kappa_ext_sigma,
+                "environment_class": env_e.environment_class,
+                "gamma_map": sp.gamma_map,
+                "gamma_std": sp.gamma_std,
+                "h0_median": sp.h0_median,
+                "h0_p16": sp.h0_p16,
+                "h0_p84": sp.h0_p84,
+                "h0_sie_nokappa_median": sp.h0_sie_nokappa_median,
+                "h0_sie_nokappa_p16": sp.h0_sie_nokappa_p16,
+                "h0_sie_nokappa_p84": sp.h0_sie_nokappa_p84,
+            }
+        )
+    out_df = pd.DataFrame(lens_rows)
+    out_path = cfg.resolve_path(output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_df.to_parquet(out_path, index=False)
+
+    summary_payload = {
+        "n_lenses_total": len(lens_rows),
+        "n_lenses_in_hierarchy": int(sum(1 for r in lens_rows if r["in_h0_hierarchy"])),
+        "n_control_sightlines": int(env_df["is_control"].sum()),
+        "h0_epl_kappadr10_slacs_prior": {
+            "median": hier.h0_slacs_median,
+            "p16": hier.h0_slacs_p16,
+            "p84": hier.h0_slacs_p84,
+            "err_minus": hier.h0_slacs_median - hier.h0_slacs_p16,
+            "err_plus": hier.h0_slacs_p84 - hier.h0_slacs_median,
+        },
+        "h0_epl_kappadr10_flat_prior": {
+            "median": hier.h0_flat_median,
+            "p16": hier.h0_flat_p16,
+            "p84": hier.h0_flat_p84,
+            "err_minus": hier.h0_flat_median - hier.h0_flat_p16,
+            "err_plus": hier.h0_flat_p84 - hier.h0_flat_median,
+        },
+        "h0_naive_sie_nokappa": {
+            "median": hier.h0_sie_nokappa_median,
+            "p16": hier.h0_sie_nokappa_p16,
+            "p84": hier.h0_sie_nokappa_p84,
+        },
+        "mu_gamma_slacs_prior": {
+            "median": hier.mu_gamma_slacs_median,
+            "std": hier.mu_gamma_slacs_std,
+        },
+        "mu_gamma_flat_prior": {
+            "median": hier.mu_gamma_flat_median,
+            "std": hier.mu_gamma_flat_std,
+        },
+        "figure_path": str(plot_path),
+    }
+    sum_path = cfg.resolve_path(summary_json)
+    sum_path.parent.mkdir(parents=True, exist_ok=True)
+    sum_path.write_text(json.dumps(summary_payload, indent=2), encoding="utf-8")
+
+    tbl = Table(title="Legacy DR10 120'' Group κ_ext + EPL Mass-Slope Hierarchical H0 Results")
+    for col in (
+        "known_label",
+        "in_H0",
+        "N120/N45",
+        "kappa_ext",
+        "env_class",
+        "gamma'",
+        "H0 (EPL+κ_ext)",
+        "H0 (SIE, κ=0)",
+    ):
+        tbl.add_column(col)
+    for r in lens_rows:
+        h_epl_str = (
+            f"{r['h0_median']:.1f} +{r['h0_p84'] - r['h0_median']:.1f}/-{r['h0_median'] - r['h0_p16']:.1f}"
+            if r["in_h0_hierarchy"]
+            else "—"
+        )
+        h_sie_str = (
+            f"{r['h0_sie_nokappa_median']:.1f}"
+            if r["in_h0_hierarchy"]
+            else "—"
+        )
+        tbl.add_row(
+            str(r["known_label"]),
+            "YES" if r["in_h0_hierarchy"] else "audit",
+            f"{r['n_gal_120']}/{r['n_gal_45']}",
+            f"{r['kappa_ext_mean']:+.03f}±{r['kappa_ext_sigma']:.03f}",
+            str(r["environment_class"]),
+            f"{r['gamma_map']:.2f}±{r['gamma_std']:.2f}",
+            h_epl_str,
+            h_sie_str,
+        )
+    console.print(tbl)
+    console.print(
+        f"[bold green]Joint Hierarchical H0 (EPL + DR10 κ_ext, SLACS μ_γ' prior): "
+        f"{hier.h0_slacs_median:.1f} +{hier.h0_slacs_p84 - hier.h0_slacs_median:.1f}"
+        f"/-{hier.h0_slacs_median - hier.h0_slacs_p16:.1f} km/s/Mpc "
+        f"(Flat μ_γ': {hier.h0_flat_median:.1f} +{hier.h0_flat_p84 - hier.h0_flat_median:.1f}"
+        f"/-{hier.h0_flat_median - hier.h0_flat_p16:.1f})[/bold green]"
+    )
+    console.print(f"[green]Saved posteriors -> {out_path} & figure -> {plot_path}[/green]")
 
 
 @app.command("export-bq-sql")
