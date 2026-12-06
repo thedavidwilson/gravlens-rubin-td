@@ -494,7 +494,7 @@ Section 10.2 identified the two classic systematic degeneracies of strong-lens t
 3. **Hierarchical Bayesian $(H_0, \mu_{\gamma'})$ Marginalization (`src/gravlens_rubin/cosmology.py`):**
    - Uses closed-form Sherman–Morrison rank-1 Gaussian marginalization over $\kappa_{\mathrm{ext}} \sim \mathcal{N}(\hat{\kappa}_{\mathrm{ext},i}, \sigma_{\kappa,i}^2)$—**preserving exact cosmology-free multi-delay ratio information in the subspace orthogonal to $\boldsymbol{\tau}_0$ on 4-image quads**—combined with 7-point Gauss–Hermite quadrature over spectroscopic/photometric $(z_d, z_s)$ uncertainties, flux-free 2-image astrometric modeling (avoiding microlensing flux-ratio bias on doubles), and population marginalization over $\gamma'_i \sim \mathcal{N}(\mu_{\gamma'}, 0.10^2)$ (`Birrer et al. 2020, TDCOSMO IV`).
 
-### 11.1 Legacy DR10 $120''$ Environment Survey & Individual Lens $H_0$ Posteriors (10 Active Lenses, 12 Delays)
+### 11.1 Legacy DR10 $120''$ Environment Survey & Individual Lens $H_0$ Posteriors (11 Active Lenses, 13 Delays)
 
 | Lens (`lens_source_id`) | $N_{\mathrm{img}} / N_{\Delta t}$ | In $H_0$ Hierarchy | DR10 $N_{120} / N_{45}$ | Calibrated DR10 $\hat{\kappa}_{\mathrm{ext}}$ | Environment Class | Posterior $\gamma'$ | $H_0$ (`EPL + DR10 κ_ext`) [$\mathrm{km\,s^{-1}\,Mpc^{-1}}$] | Naive `SIE` ($\kappa_{\mathrm{ext}}=0$) |
 |---|---:|---|---|---:|---|---:|---:|---:|
@@ -505,30 +505,30 @@ Section 10.2 identified the two classic systematic degeneracies of strong-lens t
 | **`GraL J2103-0850`** (`6896655868834913664`) | `3 / 1` | **`YES`** | `59 / 14` | `+0.054 ± 0.039` | `MODERATE_OVERDENSITY` | `1.96 ± 0.12` | **`92.5 +19.1 / −25.6`** | `98.7` |
 | **`PS J2122-1621`** (`6835936404342726400`) | `2 / 1` | **`YES`** | `60 / 8` | `+0.115 ± 0.058` | `STRONG_GROUP_OVERDENSITY` | `2.00 ± 0.12` | **`69.9 +33.6 / −29.4`** | `73.4` |
 | **`DES J2100-4452`** (`6484621514187585664`) | `3 / 1` | **`YES`** | `56 / 16` | `+0.119 ± 0.059` | `STRONG_GROUP_OVERDENSITY` | `1.96 ± 0.11` | **`76.2 +29.9 / −31.1`** | `76.4` |
+| **`PS J2244-0550`** (`2623596445097415040`) | `2 / 1` | **`YES`** *(HST `F160W` `G`)* | `44 / 4` | `-0.012 ± 0.031` | `FIELD_AVERAGE` | `2.03 ± 0.11` | **`49.8 +26.2 / −14.5`** | `31.9` |
 | **`SDSS J1335+0118`** (`3711531005707407104`) | `2 / 1` | **`YES`** *(Sweep #7)* | `47 / 4` | `+0.018 ± 0.032` | `FIELD_AVERAGE` *(inside 120'')* | `2.03 ± 0.11` | **`42.0 +14.0 / −8.2`** | `40.2` |
 | **`SDSS J1332+0347`** (`3712919517096119168`) | `2 / 1` | **`YES`** *(Sweep #7)* | `40 / 5` | `-0.023 ± 0.032` | `FIELD_AVERAGE` | `2.00 ± 0.11` | **`78.0 +28.7 / −31.0`** | `77.1` |
 | **`J1233-0227`** (`3681691771958753664`) | `2 / 1` | **`YES`** *(Sweep #7)* | `38 / 4` | `+0.003 ± 0.031` | `FIELD_AVERAGE` | `1.99 ± 0.12` | **`93.1 +19.2 / −28.5`** | `101.7` |
-| `GraL J0045-3937` (`4999447421238071936`) | `2 / 1` | `audit` *(1.12'' awaits HST G)* | `46 / 7` | `+0.013 ± 0.032` | `FIELD_AVERAGE` | — | — | — |
-| `PS J2244-0550` (`2623596445097415040`) | `2 / 1` | `audit` *(1.02'' awaits HST G)* | `44 / 4` | `-0.012 ± 0.031` | `FIELD_AVERAGE` | — | — | — |
-| `J0209-3841` (`4964421000865877248`) | `2 / 1` | `audit` *(1.27'' awaits HST G)* | `37 / 4` | `-0.033 ± 0.032` | `UNDERDENSE_LINE_OF_SIGHT` | — | — | — |
+| `GraL J0045-3937` (`4999447421238071936`) | `2 / 1` | `audit` *(MAST HST=0)* | `46 / 7` | `+0.013 ± 0.032` | `FIELD_AVERAGE` | — | — | — |
+| `J0209-3841` (`4964421000865877248`) | `2 / 1` | `audit` *(MAST HST=0)* | `37 / 4` | `-0.033 ± 0.032` | `UNDERDENSE_LINE_OF_SIGHT` | — | — | — |
 | `DES J0405-3308` (`4883180423150691584`) | `3 / 2` | `audit` *(seasonal alias)* | `71 / 9` | `+0.070 ± 0.043` | `STRONG_GROUP_OVERDENSITY` | `2.04 ± 0.11` | — | — |
 | `Q2237+0305` (`2704542594215187456`) | `4 / 3` | `audit` *(bulge caustic)* | `48 / 10` | `+0.051 ± 0.038` | `MODERATE_OVERDENSITY` | `2.02 ± 0.11` | — | — |
 | `HE 1113-0641` (`3783971985706909184`) | `3 / 2` | `audit` *(0.54'' blend)* | `47 / 10` | `+0.014 ± 0.032` | `FIELD_AVERAGE` | — | — | — |
 | `WG 0214-2105` (`5124658637176714112`) | `3 / 2` | `audit` *(low-SNR $z_s=3.23$)* | `44 / 7` | `+0.011 ± 0.032` | `FIELD_AVERAGE` | `2.25 ± 0.05` | — | — |
 
-### 11.2 Group vs. Supercluster Convergence & Joint 10-Lens Hierarchical $H_0$ Posterior
+### 11.2 Group vs. Supercluster Convergence, Archival HST `F160W` Promotion & Joint 11-Lens $H_0$ Posterior
 
-1. **Direct Empirical Confirmation of Galaxy-Group Convergence (`2M1134-2103` & `J0504-2446`) vs. `SDSS J1335+0118`'s Supercluster Outskirt Sheet:**
-   - Across all 33 target + control sightlines, **`2M1134-2103`** (`N120 = 105, N45 = 26`, $\hat{\kappa}_{\mathrm{ext}} = +0.241 \pm 0.106$) and **`J0504-2446`** (`N120 = 66, N45 = 12`, $\hat{\kappa}_{\mathrm{ext}} = +0.148 \pm 0.070$) rank #1 and #2 in $120''$ galaxy-group convergence. Applying the empirical DR10 $(1 - \hat{\kappa}_{\mathrm{ext}})$ correction brings `2M1134-2103`'s isothermal ($\gamma' = 2.00$) Hubble constant from `103.1` onto **`73.0`** (`78.1 +23.2/−22.4` marginalized), while both newly measured `DEV`-deflector Sweep #7 doubles land directly on Planck/SH0ES concordance: **`J0504-2446` at $65.9^{+31.9}_{-24.6}$** and **`J1206-2543` at $63.9^{+23.2}_{-18.7}\text{ km s}^{-1}\text{ Mpc}^{-1}$**!
-   - Conversely, **`SDSS J1335+0118`** ($z_d = 0.440, z_s = 1.571$; Subaru $i$-band deflector astrometry from Oguri et al. 2004, where an isolated isothermal model predicts $\Delta t_{70} = 33.8\text{ d}$ while both COSMOGRAIL XIX `$56.0 \pm 5.9\text{ d}$` and our Gaia DR4 posterior `$64.9 \pm 13.0\text{ d}$` measure a substantially longer delay) appears `FIELD_AVERAGE` inside $120''$ (`N120 = 47, N45 = 4`, $\hat{\kappa}_{\mathrm{ext}} = +0.018 \pm 0.032$) because it sits $\sim 18'$ ($\sim 4\text{ Mpc}$) along the massive **Abell 1763–Abell 1770 supercluster filament** ($z = 0.228$), illustrating why degree-scale weak-lensing maps are needed beyond $120''$ group counts for supercluster-outskirt sightlines.
-2. **Joint 10-Lens (12-Delay) Blind Gaia + Rubin + Legacy DR10 Hierarchical Cosmology Constraints (`data/processed/hierarchical_h0_summary.json`):**
-   - **Naive Isothermal Baseline (`SIE`, $\gamma' = 2.0$, $\kappa_{\mathrm{ext}} = 0$, zero 2-image deflector centroid error):** Yields **$H_0 = 77.5^{+1.9}_{-1.8}\text{ km s}^{-1}\text{ Mpc}^{-1}$**—artificially narrow and biased high due to unmodeled positive group convergence across strong-lens sightlines (Collett & Cunnington 2016).
-   - **Full 10-Lens Hierarchical `EPL + Shear + DR10 κ_ext` (SLACS $\mu_{\gamma'} \sim \mathcal{N}(2.02, 0.06^2)$ Prior):**
-     $$H_0 = \mathbf{62.1^{+9.8}_{-8.9}\text{ km s}^{-1}\text{ Mpc}^{-1}}, \qquad \mu_{\gamma'} = \mathbf{1.97 \pm 0.06}$$
-     — consistent within **$0.54\sigma$ of Planck 2018 ($67.4 \pm 0.5$)** and **$1.11\sigma$ of SH0ES ($73.0 \pm 1.0$)**!
-   - **Full 10-Lens Hierarchical `EPL + Shear + DR10 κ_ext` (Uninformative Flat $\mu_{\gamma'} \in [1.80, 2.20]$ Prior):**
-     $$H_0 = \mathbf{56.9^{+9.6}_{-8.3}\text{ km s}^{-1}\text{ Mpc}^{-1}}, \qquad \mu_{\gamma'} = \mathbf{1.86 \pm 0.07}$$
-     reproducing the TDCOSMO IV (`Birrer et al. 2020`) hierarchical radial-slope precision regime entirely from world-public ESA Gaia DR4, Vera C. Rubin Observatory live alerts, and DESI Legacy Survey DR10 data.
+1. **Direct Empirical Confirmation of Galaxy-Group Convergence (`2M1134-2103` & `J0504-2446`) & Public HST `WFC3/IR F160W` Confirmation of `PS J2244-0550`:**
+   - Across all 33 target + control sightlines, **`2M1134-2103`** (`N120 = 105, N45 = 26`, $\hat{\kappa}_{\mathrm{ext}} = +0.241 \pm 0.106$) and **`J0504-2446`** (`N120 = 66, N45 = 12`, $\hat{\kappa}_{\mathrm{ext}} = +0.148 \pm 0.070$) rank #1 and #2 in $120''$ galaxy-group convergence. Applying the empirical DR10 $(1 - \hat{\kappa}_{\mathrm{ext}})$ correction brings `2M1134-2103`'s isothermal ($\gamma' = 2.00$) Hubble constant from `103.1` onto **`73.0`** (`78.1 +23.2/−22.4` marginalized), while both newly measured `DEV`-deflector Sweep #7 doubles land directly on Planck/SH0ES concordance: **`J0504-2446` at $65.9^{+31.9}_{-24.6}$** and **`J1206-2543` at $63.9^{+23.2}_{-18.7}\text{ km s}^{-1}\text{ Mpc}^{-1}$**.
+   - Querying STScI MAST across the three compact (`1.02''–1.27''`) `audit` doubles revealed public **HST `WFC3/IR F160W` (Program 17455)** + `ACS/WFC F814W` imaging for **`PS J2244-0550`** ($z_s = 2.84$; `GraL J0045-3937` and `J0209-3841` currently have `HST = 0` on MAST pending Program 17308 execution). Empirical radial PSF subtraction on `F160W` detects the optical-dropout lensing galaxy at **`+83.7σ`** (`(341.047282°, -5.847227°)`, $r_A = 0.591'' > r_B = 0.443''$, collinear to `0.009''`), independently confirming the Fermat arrival-time sign of our `+34.86 ± 5.05 d` Gaia DR4 delay and promoting `PS J2244-0550` to the active hierarchy ($H_0 = 49.8^{+26.2}_{-14.5}\text{ km s}^{-1}\text{ Mpc}^{-1}$ for $z_d = 1.00 \pm 0.25$).
+   - Conversely, **`SDSS J1335+0118`** ($z_d = 0.440, z_s = 1.571$) appears `FIELD_AVERAGE` inside $120''$ (`N120 = 47, N45 = 4`, $\hat{\kappa}_{\mathrm{ext}} = +0.018 \pm 0.032$) because it sits $\sim 18'$ ($\sim 4\text{ Mpc}$) along the massive **Abell 1763–Abell 1770 supercluster filament** ($z = 0.228$), illustrating why degree-scale weak-lensing maps are needed beyond $120''$ group counts for supercluster-outskirt sightlines.
+2. **Joint 11-Lens (13-Delay) Blind Gaia + Rubin + Legacy DR10 + HST Hierarchical Cosmology Constraints (`data/processed/hierarchical_h0_summary.json`):**
+   - **Full 11-Lens Hierarchical `EPL + Shear + DR10 κ_ext` (SLACS $\mu_{\gamma'} \sim \mathcal{N}(2.02, 0.06^2)$ Prior):**
+     $$H_0 = \mathbf{59.3^{+9.4}_{-8.3}\text{ km s}^{-1}\text{ Mpc}^{-1}}, \qquad \mu_{\gamma'} = \mathbf{1.97 \pm 0.06}$$
+     — consistent within **$0.86\sigma$ of Planck 2018 ($67.4 \pm 0.5$)** and **$1.45\sigma$ of SH0ES ($73.0 \pm 1.0$)** (vs. $62.1^{+9.8}_{-8.9}\text{ km s}^{-1}\text{ Mpc}^{-1}$ for the 10-lens DR10-only set)!
+   - **Full 11-Lens Hierarchical `EPL + Shear + DR10 κ_ext` (Uninformative Flat $\mu_{\gamma'} \in [1.80, 2.20]$ Prior):**
+     $$H_0 = \mathbf{54.4^{+9.1}_{-7.8}\text{ km s}^{-1}\text{ Mpc}^{-1}}, \qquad \mu_{\gamma'} = \mathbf{1.86 \pm 0.07}$$
+     reproducing the TDCOSMO IV (`Birrer et al. 2020`) hierarchical radial-slope precision regime entirely from world-public ESA Gaia DR4, Vera C. Rubin Observatory live alerts, DESI Legacy Survey DR10, and STScI MAST HST data.
 
 ---
 

@@ -947,6 +947,7 @@ def render_h0_hierarchy_summary_panel(
         "#ff595e",
         "#b56576",
         "#355070",
+        "#00a896",
     ]
     active_idx = 0
     for sp in hier_res.lens_posteriors:

@@ -70,6 +70,14 @@ from gravlens_rubin.physics_plots import (
     render_joint_microlensing_panel,
     render_quad_fermat_and_gp_panel,
 )
+from gravlens_rubin.rubin_watch import (
+    compute_watch_statuses,
+    load_watch_state,
+    render_watch_digest_markdown,
+    save_watch_state,
+    seed_state_from_cached_parquets,
+    synthesize_routine_brief,
+)
 from gravlens_rubin.stamps import (
     compute_stamp_metrics,
     load_stamp_triplet,
@@ -2443,6 +2451,132 @@ def infer_h0_hierarchy(
         f"/-{hier.h0_flat_median - hier.h0_flat_p16:.1f})[/bold green]"
     )
     console.print(f"[green]Saved posteriors -> {out_path} & figure -> {plot_path}[/green]")
+
+
+@app.command("watch-rubin")
+def watch_rubin(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to pipeline.yaml")] = None,
+    watchlist: Annotated[
+        Path, typer.Option("--watchlist", help="Master Rubin watchlist CSV")
+    ] = Path("configs/rubin_master_watchlist.csv"),
+    state_json: Annotated[
+        Path, typer.Option("--state-json", help="Persisted Rubin watch state JSON")
+    ] = Path("data/processed/rubin_watch_state.json"),
+    sources_out: Annotated[
+        Path, typer.Option("--sources-out", help="Output polled Fink diaSources Parquet")
+    ] = Path("data/raw/rubin_watch_sources.parquet"),
+    fp_out: Annotated[
+        Path, typer.Option("--fp-out", help="Output polled Fink forced-photometry Parquet")
+    ] = Path("data/raw/rubin_watch_fp.parquet"),
+    digest_out: Annotated[
+        Path, typer.Option("--digest-out", help="Output Markdown monitoring digest")
+    ] = Path("outputs/rubin_watch/latest_digest.md"),
+    refit_updated: Annotated[
+        bool, typer.Option("--refit-updated/--no-refit-updated", help="Re-fit 12-yr GP only on targets with new epochs")
+    ] = True,
+    live_gemini: Annotated[
+        bool, typer.Option("--live-gemini", help="Generate low-tier model_router brief via Gemini API")
+    ] = False,
+    offline_dry_run: Annotated[
+        bool, typer.Option("--offline-dry-run", help="Skip live Fink poll and evaluate cached parquets")
+    ] = False,
+) -> None:
+    """Poll Fink LSST across the master watchlist, re-fit updated lenses, and write a Markdown digest."""
+    from datetime import UTC, datetime
+
+    cfg = load_config(config)
+    cfg.ensure_directories()
+    wl_path = cfg.resolve_path(watchlist)
+    wl_df = pd.read_csv(wl_path)
+    state_path = cfg.resolve_path(state_json)
+    raw_dir = cfg.resolve_path(cfg.paths.raw_dir)
+    src_path = cfg.resolve_path(sources_out)
+    fp_path = cfg.resolve_path(fp_out)
+    dig_path = cfg.resolve_path(digest_out)
+
+    prev_state = load_watch_state(state_path)
+    if not prev_state:
+        prev_state = seed_state_from_cached_parquets(raw_dir)
+
+    if offline_dry_run:
+        src_df = pd.read_parquet(src_path) if src_path.exists() else pd.DataFrame()
+        fp_df = pd.read_parquet(fp_path) if fp_path.exists() else pd.DataFrame()
+    else:
+        query_df = wl_df.rename(columns={"ra_deg": "ra_center", "dec_deg": "dec_center"})[
+            ["lens_source_id", "ra_center", "dec_center"]
+        ]
+        with FinkLSSTClient(cfg.rubin) as client:
+            src_df, fp_df = client.match_multiplets(query_df, max_targets=len(query_df))
+        src_path.parent.mkdir(parents=True, exist_ok=True)
+        src_df.to_parquet(src_path, index=False)
+        fp_df.to_parquet(fp_path, index=False)
+
+    prelim = compute_watch_statuses(wl_df, src_df, fp_df, prev_state)
+    updated_ids = [s.lens_source_id for s in prelim if s.has_new_data]
+
+    refit_by_id: dict[int, dict[str, object]] = {}
+    if refit_updated and updated_ids:
+        obs_files = sorted(raw_dir.glob("gaia*_observations.parquet"))
+        comp_files = sorted(raw_dir.glob("gaia*_components.parquet"))
+        gaia_obs = (
+            pd.concat([pd.read_parquet(p) for p in obs_files], ignore_index=True).drop_duplicates(
+                subset=["lens_source_id", "source_id", "epoch"]
+            )
+            if obs_files
+            else pd.DataFrame()
+        )
+        gaia_comp = (
+            pd.concat([pd.read_parquet(p) for p in comp_files], ignore_index=True).drop_duplicates(
+                subset=["lens_source_id", "source_id"]
+            )
+            if comp_files
+            else pd.DataFrame()
+        )
+        for lid in updated_ids:
+            sub_c = _filter_transit_split_components(gaia_comp[gaia_comp["lens_source_id"] == lid].copy())
+            sub_o = gaia_obs[gaia_obs["lens_source_id"] == lid].copy()
+            if len(sub_c) < 2 or sub_o.empty:
+                continue
+            sub_s = src_df[src_df["lens_source_id"] == lid].copy() if not src_df.empty else pd.DataFrame()
+            sub_f = fp_df[fp_df["lens_source_id"] == lid].copy() if not fp_df.empty else pd.DataFrame()
+            try:
+                lc_joint, _ = build_joint_gaia_rubin_lightcurve(
+                    sub_o,
+                    sub_c,
+                    sub_s,
+                    sub_f,
+                    match_radius_arcsec=cfg.astrometry.component_match_radius_arcsec,
+                )
+                if len(lc_joint) < 12 or lc_joint["component"].nunique() < 2:
+                    continue
+                res_m1 = fit_resolved_multiband_drw(lc_joint, delay_min_days=-200.0, delay_max_days=200.0, delay_grid_steps=161)
+                res_m2 = fit_microlensed_multiband_drw(lc_joint, delay_min_days=-200.0, delay_max_days=200.0, delay_grid_steps=161)
+                use_m2 = res_m2.delta_bic > res_m1.delta_bic + 2.0
+                best_r = res_m2 if use_m2 else res_m1
+                refit_by_id[lid] = {
+                    "best_model": "M2_MICROLENSED" if use_m2 else "M1_STATIC_DRW",
+                    "best_delta_bic": float(best_r.delta_bic),
+                    "best_delay_ab_days": float(best_r.delay_days),
+                }
+            except Exception as exc:
+                console.print(f"[yellow]Selective GP refit skipped for {lid}: {exc}[/yellow]")
+
+    statuses = compute_watch_statuses(wl_df, src_df, fp_df, prev_state, refit_by_id=refit_by_id)
+    polled_utc = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    router = ModelRouter(cfg.model_router)
+    brief_md, route = synthesize_routine_brief(statuses, router=router, live_gemini=live_gemini)
+    digest_md = render_watch_digest_markdown(statuses, brief_md=brief_md, route=route, polled_utc=polled_utc)
+
+    dig_path.parent.mkdir(parents=True, exist_ok=True)
+    dig_path.write_text(digest_md, encoding="utf-8")
+    save_watch_state(state_path, statuses, polled_utc=polled_utc)
+
+    n_active = sum(1 for s in statuses if s.n_dia_sources > 0 or s.n_fp_rows > 0)
+    n_updated = sum(1 for s in statuses if s.has_new_data)
+    console.print(
+        f"[green]Rubin watch complete ({polled_utc}): {len(statuses)} watched, {n_active} Rubin-active, "
+        f"{n_updated} updated ({len(refit_by_id)} GP refits) -> {dig_path}[/green]"
+    )
 
 
 @app.command("show-model-routes")
