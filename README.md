@@ -113,7 +113,7 @@ This repository follows the generative-AI disclosure policies of **The Open Jour
 
 * **No LLM Physics:** Every coupled `JAX`/`tinygp` GP time-delay fit, `SIE/EPL + Shear` Fermat solution, DESI DR10 $120''$ $\kappa_{\mathrm{ext}}$ calibration, HST PSF-subtracted centroid/morphology fit, red-sequence photo-$z_d$, and hierarchical Bayesian $H_0$ posterior is computed by deterministic, version-controlled Python code (`src/gravlens_rubin/`).
 * **Optional Triage Only:** Optional multimodal cutout triage (`gemini-embedding-2`, `gemini-decision-1`) and routine watchlist summaries are governed by `model_router.py` and are never used to compute time delays, lens mass models, or cosmological parameters.
-* **Verification:** All **43/43 automated `pytest` tests** pass offline (including regression tests for parity, regularization decoupling, full quad covariance, calibrated HST SNRs, and magnitude-space REML nesting), and all **17/17 references** in [`paper/references.bib`](paper/references.bib) were audited against primary sources.
+* **Verification:** All **43/43 automated `pytest` tests** pass offline (including regression tests for parity, regularization decoupling, full quad covariance, calibrated HST SNRs, and magnitude-space REML nesting), and all **18/18 references** in [`paper/references.bib`](paper/references.bib) are cited and audited against primary sources.
 * **Research & Writing Assistance:** This work was conducted with assistance from Google Antigravity powered by Google Gemini models for pipeline software engineering, analysis scripts, documentation, and manuscript drafting; the author reviewed, edited, and takes full responsibility for all code, results, figures, and text.
 
 ### Citation & License
