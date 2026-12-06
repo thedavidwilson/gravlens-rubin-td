@@ -574,6 +574,36 @@ Fetching **`6,002` Gaia DR4 epoch rows** across the top `45` non-`priority15` ex
 4. **Cumulative Blind Strong-Lens Recovery Tally (`22` Published Southern Lenses) & Three New Follow-Up Dossiers (`#11–#13`):**
    - Sweep #7 recovers **12 additional published Southern strong lenses** not in Sweeps #1–#6 (`J0504-2446`, `PS J2244-0550`, `J0156-2751`, `J0209-3841`, `GraL J2343+0435`, `Benchmark #62`, `GraL J0045-3937`, `SDSS J1335+0118`, `SDSS J0924+0219`, `J1233-0227`, `J1206-2543`, `SDSS J1332+0347`, plus `Benchmark #42` from Cohort 1 unscored), bringing our project total to **22 blindly recovered published strong lenses** alongside **Dossiers #11–#13** in `docs/FOLLOWUP_DOSSIERS.md` (led by brand-new time-delay lens **`DR4Gaia055735.500-295936.06`** at $\Delta t_{AB} = +82.2 \pm 4.6\text{ d}$, $\Delta\mathrm{BIC} = +19.08$, `+13.4σ` red lens galaxy).
 
+---
+
+## 13. All-35 MAST Archival HST/JWST Sweep, Hubble Confirmation of `Dossier #11`, & Space-Astrometry $H_0$ Update
+
+Querying STScI MAST CAOM (`Mast.Caom.Filtered.Position`) across all **`35` targets** in `configs/rubin_master_watchlist.csv` identified **public HST and/or JWST imaging for `16 / 35` systems** (`15` published Southern lenses plus **`Dossier #11` / `DR4Gaia055735.500-295936.06`**; `DES J0407-5006`, `2M1134-2103`, `GraL J2103-0850`, `PS J2122-1621`, `DES J2100-4452`, `SDSS J1335+0118`, `J1233-0227`, `J0504-2446`, `PS J2244-0550`, `HE 1113-0641`, `DES J0405-3308`, `WG 0214-2105`, `Q2237+0305`, `GraL J2343+0435`, `SDSS J0924+0219`, and `Dossier #11`).
+
+### 13.1 Gaia-Anchored Hubble PSF-Subtracted Deflector Astrometry (`outputs/hst_astrometry/`)
+
+Downloading `6'' x 6''` drizzled HST cutouts via MAST `HAPCut` and direct CAOM `Cutout2D` cropping, locking the multi-Moffat quasar PSF positions to exact Gaia DR4 relative offsets, and fitting an elliptical Gaussian lensing galaxy on the PSF-subtracted residual yielded **7 visually verified, high-significance Hubble deflector recoveries**:
+
+| Target (`lens_source_id`) | HST Instrument / Filter (PID) | PSF-Sub SNR | Deflector `(RA, Dec)` [deg] | `r_A / r_B` (`''`) | $\sigma_{\mathrm{cen}}$ (`''`) | Visual Morphology & Impact |
+|---|---|---:|---|---|---:|---|
+| **`DES J0407-5006`** (`4830236636170244480`) | `WFC3/IR F160W` (`17199`) | `+310.4σ` | `(61.792884, -50.100543)` | `1.293 / 0.434` | `0.052` | Compact IR deflector near inner image `B` (was `0.080''`) |
+| **`2M1134-2103`** (`3541826024524572544`) | `WFC3/IR F160W` (`15652`) | `+381.1σ` | `(173.668879, -21.056223)` | Quad center | `0.031` | Central deflector inside 4-image diamond quad (was `0.080''`) |
+| **`GraL J2103-0850`** (`6896655868834913664`) | `WFC3/IR F160W` (`17916`) | `+779.0σ` | `(315.870769, -8.847085)` | `0.501 / 0.412` | `0.033` | Clean central deflector in 3-component core (was `0.080''`) |
+| **`PS J2122-1621`** (`6835936404342726400`) | `ACS/WFC F814W` (`17308`) | `+348.5σ` | `(320.607538, -16.356968)` | `0.696 / 0.550` | `0.020` | **11× tighter centroid** (was `0.220''`); faint Einstein ring visible |
+| **`J1233-0227`** (`3681691771958753664`) | `ACS/WFC F814W` (`17308`) | `+676.4σ` | `(188.421800, -2.460362)` | `1.233 / 0.464` | `0.020` | Asymmetric early-type deflector near `B` (was `0.080''`) |
+| **`J0504-2446`** (`2959785663027256832`) | `ACS/WFC F814W` (`17308`) | `+583.3σ` | `(76.161572, -24.775143)` | `0.884 / 1.221` | `0.023` | Full spiral/disk host + Einstein ring revealed (was `0.100''`) |
+| **`Dossier #11 (J0557-2959)`** (`2903331715240526592`) | `ACS/WFC F814W` (`17308`) | **`+230.8σ`** | `(89.397905, -29.993214)` | `0.495 / 0.300` | `0.020` | **Hubble-confirmed strong lens!** Matches `+82.2 ± 4.6 d` delay sign (`r_A > r_B`) |
+
+### 13.2 Impact on the 11-Lens (13-Delay) Hierarchical $H_0$ Posterior
+
+Updating the 6 active cosmology lenses above in `configs/time_delay_cosmology_manifest.csv` (`DES J0407-5006`, `2M1134-2103`, `GraL J2103-0850`, `PS J2122-1621`, `J1233-0227`, and `J0504-2446`) and re-running `gravlens-rubin infer-h0-hierarchy` tightens the hierarchical uncertainty by `~30%`:
+
+* **11-Lens Hierarchical `EPL + Shear + DR10 κ_ext` (SLACS $\mu_{\gamma'}$ Prior):**
+  $$H_0 = \mathbf{49.8^{+6.7}_{-6.0}\text{ km s}^{-1}\text{ Mpc}^{-1}}, \qquad \mu_{\gamma'} = \mathbf{1.92 \pm 0.05}$$
+  (Flat $\mu_{\gamma'}$ prior: $H_0 = 46.2^{+6.3}_{-5.5}\text{ km s}^{-1}\text{ Mpc}^{-1}$, $\mu_{\gamma'} = 1.83 \pm 0.04$.)
+* **Physical Diagnostic from Space Astrometry:** Replacing `0.08''–0.22''` ground-based centroid errors with `0.020''–0.052''` Hubble centroids brings `PS J2122-1621` onto $H_0 = 66.3^{+32.8}_{-24.9}$ and keeps 4-image quad `2M1134-2103` at $H_0 = 77.5^{+23.4}_{-22.4}\text{ km s}^{-1}\text{ Mpc}^{-1}$, while exposing an informative modeling floor in two-image doubles: once astrometric centroid error drops below `0.03''`, unmodeled 2D lens ellipticity and external shear—such as the face-on spiral disk visible in our HST cutout of `J0504-2446` ($\gamma' = 1.72$) and the high-precision double `DES J0407-5006` ($48.0^{+8.9}_{-8.1}$)—dominate the single-lens error budget until pixel-level Einstein-ring lens modeling is incorporated.
+
+
 
 
 
