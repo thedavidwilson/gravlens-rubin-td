@@ -48,11 +48,11 @@ Our pipeline connects four public data streams inside a fast `JAX` + Python work
 * **Four-Image Quad Modeling (`2M1134-2103`):** Simultaneous 4-image GP conditioning measures all three delays at once ($\Delta t_{AC} = -3.1 \pm 1.5\text{ d}$, $\Delta t_{AB} = +19.4 \pm 1.8\text{ d}$, $\Delta t_{AD} = +44.1 \pm 2.2\text{ d}$; $\Delta\mathrm{BIC} = +113.2$), matching the arrival order predicted by our `EPL + Shear` model (`0.21 mas` RMS) while our DR10 environment counter independently detects its massive foreground galaxy group ($N_{120} = 105$, $\hat{\kappa}_{\mathrm{ext}} = +0.241 \pm 0.106$).
 * **11-Lens (13-Delay) Hierarchical $H_0$ Measurement:** Combining 34 DR10 $120''$ environment sightlines (`21,543` Tractor sources), calibrated red-sequence deflector photo-$z_d$, public *HST* deflector astrometry and light-profile ellipticities (`q_light`, `PA`) across `8` of the `11` active lenses, and a physically calibrated 2-image quadrupole/shear systematic floor yields:
   $$H_0 = 52.2^{+7.7}_{-6.8}\text{ km s}^{-1}\text{ Mpc}^{-1}, \qquad \mu_{\gamma'} = 1.92 \pm 0.05$$
-  under a SLACS radial-slope prior (`1.97σ` from *Planck* 2018; `~14%` precision, vs. $59.3^{+9.4}_{-8.3}\text{ km s}^{-1}\text{ Mpc}^{-1}$ with ground-only DR10 centroids).
+  under a SLACS radial-slope prior (`1.97σ` from *Planck* 2018; `~14%` precision, vs. 59.3<sup>+9.4</sup><sub>−8.3</sub> km s<sup>−1</sup> Mpc<sup>−1</sup> with ground-only DR10 centroids).
 
 ### What These Results Mean
 
-1. **Accounting for environments and 2D mass structure:** Correcting for foreground galaxy groups ($\kappa_{\mathrm{ext}}$) brings the 4-image quad `2M1134-2103` down from `103.1` to $77.5^{+23.4}_{-22.4}\text{ km s}^{-1}\text{ Mpc}^{-1}$, while upgrading `PS J2122-1621` from a `0.22''` ground centroid to `0.020''` Hubble astrometry places it at $66.0^{+33.0}_{-25.0}\text{ km s}^{-1}\text{ Mpc}^{-1}$. Across all 11 lenses, combining Hubble centroids, measured deflector ellipticities (`q_light`, `PA`), and a 2-image quadrupole/shear systematic floor yields $H_0 = 52.2^{+7.7}_{-6.8}\text{ km s}^{-1}\text{ Mpc}^{-1}$ (`1.97σ` from *Planck* 2018).
+1. **Accounting for environments and 2D mass structure:** Correcting for foreground galaxy groups ($\kappa_{\mathrm{ext}}$) brings the 4-image quad `2M1134-2103` down from `103.1` to 77.5<sup>+23.4</sup><sub>−22.4</sub> km s<sup>−1</sup> Mpc<sup>−1</sup>, while upgrading `PS J2122-1621` from a `0.22''` ground centroid to `0.020''` Hubble astrometry places it at 66.0<sup>+33.0</sup><sub>−25.0</sub> km s<sup>−1</sup> Mpc<sup>−1</sup>. Across all 11 lenses, combining Hubble centroids, measured deflector ellipticities (`q_light`, `PA`), and a 2-image quadrupole/shear systematic floor yields *H*<sub>0</sub> = 52.2<sup>+7.7</sup><sub>−6.8</sub> km s<sup>−1</sup> Mpc<sup>−1</sup> (`1.97σ` from *Planck* 2018).
 2. **Ready for Rubin Year-1 precision:** At `~15%` uncertainty from archival light curves alone, the current 11-lens sample does not yet resolve the Hubble tension on its own. What it demonstrates is an end-to-end, automated Southern-sky engine already locked onto `35` targets. As Rubin LSST adds dense `ugrizy` photometry over its first 1–2 years and spectroscopy confirms the `13` new dossiers, the combined sample will shrink the time-delay $H_0$ error bar dramatically without requiring dedicated single-target monitoring campaigns.
 
 ---
@@ -63,11 +63,11 @@ Explore the project in depth through the companion pages below:
 
 | Document | What You Will Find |
 | :--- | :--- |
-| [**Research Note (PDF)**](paper/main.pdf) ([LaTeX Source](paper/main.tex)) | Publication-formatted research note with all 6 figures, Table 1, equations, and audited references. |
+| [**Research Note (PDF)**](paper/main.pdf) ([LaTeX Source](paper/main.tex)) | Publication-formatted research note with all 7 figures, Table 1, equations, and audited references. |
 | [**Problem Statement & Literature Review**](docs/PROBLEM_AND_LITERATURE.md) | Why time-delay cosmography matters for the Hubble tension, historical bottlenecks, and full literature context. |
 | [**Approach & Pipeline Architecture**](docs/APPROACH.md) | Step-by-step engineering walkthrough: *Gaia* TAP filtering, `JAX`/`tinygp` delay engine, `EPL + Shear`, HST cutouts, `model_router`, and `watch-rubin`. |
 | [**Astrophysics & Statistical Methodology**](docs/SCIENCE.md) | Fermat potential, mass-sheet and radial-slope degeneracies, centroid error propagation, microlensing kernels, DCR, and hierarchical Bayesian $H_0$ equations. |
-| [**Complete Experimental Results**](docs/RESULTS.md) | Full quantitative logs across all 7 Southern-sky sweeps, quad fits, HST recoveries, and $H_0$ sensitivity tests (Sections 1–12). |
+| [**Complete Experimental Results**](docs/RESULTS.md) | Full quantitative logs across all 7 Southern-sky sweeps, quad fits, HST recoveries, and $H_0$ sensitivity tests (Sections 1–13). |
 | [**Follow-Up Candidate Dossiers**](docs/FOLLOWUP_DOSSIERS.md) | Coordinates, photometry, lensing-galaxy residuals, and delay measurements for all `13` unconfirmed Southern candidates. |
 
 ---
