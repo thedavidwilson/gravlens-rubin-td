@@ -9,14 +9,18 @@ multi-start astrometric + flux-ratio 2/3/4-image lens fitting, Fermat image-pari
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
+from astropy import constants as const
+from astropy import units as u
+from astropy.cosmology import FlatLambdaCDM
 import numpy as np
 from scipy import optimize
 
-ARCSEC_TO_RAD = np.deg2rad(1.0 / 3600.0)
-SPEED_OF_LIGHT_KMS = 299792.458
-MPC_IN_KM = 3.0856775814913673e19
-SECONDS_PER_DAY = 86400.0
+ARCSEC_TO_RAD = float((1.0 * u.arcsec).to_value(u.rad))
+SPEED_OF_LIGHT_KMS = float(const.c.to_value(u.km / u.s))
+MPC_IN_KM = float((1.0 * u.Mpc).to_value(u.km))
+SECONDS_PER_DAY = float((1.0 * u.day).to_value(u.s))
 
 
 @dataclass(frozen=True)
@@ -67,15 +71,18 @@ class SIELensFitResult:
     time_delay_distance_mpc: float | None = None
 
 
+@lru_cache(maxsize=64)
+def _flat_lcdm(h0: float, omega_m: float) -> FlatLambdaCDM:
+    """Return a cached astropy FlatLambdaCDM cosmology instance."""
+    return FlatLambdaCDM(H0=float(h0) * u.km / u.s / u.Mpc, Om0=float(omega_m))
+
+
 def comoving_distance_mpc(z: float, *, h0: float = 70.0, omega_m: float = 0.30) -> float:
-    """Compute exact flat-LambdaCDM line-of-sight comoving distance (Mpc) via 64-pt Gauss-Legendre."""
+    """Compute exact flat-LambdaCDM line-of-sight comoving distance (Mpc) via astropy.cosmology."""
     if z <= 0.0:
         return 0.0
-    nodes, weights = np.polynomial.legendre.leggauss(64)
-    zp = 0.5 * float(z) * (nodes + 1.0)
-    ez = np.sqrt(omega_m * (1.0 + zp) ** 3 + (1.0 - omega_m))
-    integral = float(0.5 * z * np.sum(weights / ez))
-    return (SPEED_OF_LIGHT_KMS / float(h0)) * integral
+    cosmo = _flat_lcdm(round(float(h0), 8), round(float(omega_m), 8))
+    return float(cosmo.comoving_distance(float(z)).to_value(u.Mpc))
 
 
 def time_delay_distance_mpc(
@@ -85,15 +92,14 @@ def time_delay_distance_mpc(
     h0: float = 70.0,
     omega_m: float = 0.30,
 ) -> float:
-    """Compute cosmological time-delay distance D_{Delta t} = (1 + z_d) D_d D_s / D_{ds} in Mpc."""
+    """Compute cosmological time-delay distance D_{Delta t} = (1 + z_d) D_d D_s / D_{ds} in Mpc via astropy.cosmology."""
     if not (0.0 < z_lens < z_source):
         raise ValueError(f"Require 0 < z_lens < z_source, got z_lens={z_lens}, z_source={z_source}.")
-    chi_d = comoving_distance_mpc(z_lens, h0=h0, omega_m=omega_m)
-    chi_s = comoving_distance_mpc(z_source, h0=h0, omega_m=omega_m)
-    d_d = chi_d / (1.0 + z_lens)
-    d_s = chi_s / (1.0 + z_source)
-    d_ds = (chi_s - chi_d) / (1.0 + z_source)
-    return float((1.0 + z_lens) * d_d * d_s / d_ds)
+    cosmo = _flat_lcdm(round(float(h0), 8), round(float(omega_m), 8))
+    d_d = cosmo.angular_diameter_distance(float(z_lens))
+    d_s = cosmo.angular_diameter_distance(float(z_source))
+    d_ds = cosmo.angular_diameter_distance(float(z_lens), float(z_source))
+    return float(((1.0 + float(z_lens)) * d_d * d_s / d_ds).to_value(u.Mpc))
 
 
 def fermat_diff_to_days(
