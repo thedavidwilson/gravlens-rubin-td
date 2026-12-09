@@ -1,5 +1,9 @@
 # Results & Experiment Log
 
+[← Back to Project Overview](../README.md) · [Approach & Pipeline](APPROACH.md) · [The Science](SCIENCE.md) · [Acronyms](acronyms.md)
+
+---
+
 This document tracks reproducible pipeline runs, validation benchmarks, control-sample calibrations, and live survey sweeps from **Gaia DR4 `GravLens` × Vera C. Rubin Observatory Alerts**.
 
 ---
@@ -446,7 +450,7 @@ In pairwise 2-image GP fits (`Sections 8–9`), analyzing only the two brightest
 We built two coupled modules and exposed them via `gravlens-rubin fit-quad-systems`:
 
 1. **Analytical Kormann+1994 `SIE + External Shear` Fermat Solver (`src/gravlens_rubin/lens_mass.py`):**
-   - Evaluates exact Singular Isothermal Ellipsoid (`SIE`, axis ratio $q$, Einstein radius $\theta_E$) + external tidal shear ($\gamma_1, \gamma_2$) deflections $\boldsymbol{\alpha}(\boldsymbol{\theta})$ and lens potentials $\psi(\boldsymbol{\theta})$ (exploiting exact degree-1 Euler homogeneity $\psi_{\mathrm{SIE}} = x'\alpha_{x'} + y'\alpha_{y'}$), inverse magnification matrices $A_{ij} = \delta_{ij} - \partial_i \alpha_j$, image parities (`MINIMUM`, `SADDLE`, `MAXIMUM`), Fermat potentials $\phi(\boldsymbol{\theta}, \boldsymbol{\beta}) = \frac{1}{2}|\boldsymbol{\theta} - \boldsymbol{\beta}|^2 - \psi(\boldsymbol{\theta})$, and 64-point Gauss–Legendre flat-$\Lambda\text{CDM}$ angular-diameter and time-delay distances $D_{\Delta t} = (1 + z_d) D_d D_s / D_{ds}$.
+   - Evaluates exact Singular Isothermal Ellipsoid (`SIE`, axis ratio $q$, Einstein radius $\theta_E$) + external tidal shear ($\gamma_1, \gamma_2$) deflections $\boldsymbol{\alpha}(\boldsymbol{\theta})$ and lens potentials $\psi(\boldsymbol{\theta})$ (exploiting exact degree-1 Euler homogeneity $\psi_{\mathrm{SIE}} = x'\alpha_{x'} + y'\alpha_{y'}$), inverse magnification matrices $A_{ij} = \delta_{ij} - \partial_i \alpha_j$, image parities (`MINIMUM`, `SADDLE`, `MAXIMUM`), Fermat potentials $\phi(\boldsymbol{\theta}, \boldsymbol{\beta}) = \frac{1}{2}|\boldsymbol{\theta} - \boldsymbol{\beta}|^2 - \psi(\boldsymbol{\theta})$, and flat-$\Lambda\text{CDM}$ angular-diameter and time-delay distances $D_{\Delta t} = (1 + z_d) D_d D_s / D_{ds}$ via `astropy.cosmology.FlatLambdaCDM` (matching our earlier 64-point Gauss–Legendre integrator to $<1.1\times 10^{-14}$ relative precision).
    - Inverts Gaia DR4 milliarcsecond image positions (`n_obs >= 6` clean components) + central red (`i+z`) Legacy DR10 deflector centroids (`configs/southern_quads_manifest.csv`) via multi-start magnification-tensor-weighted optimization (`fit_sie_shear_astrometry`, regularized against degenerate 3-image circumcircle critical curves via $|\mu_i| \le 22$).
 2. **Simultaneous $N$-Image Coupled DRW + Matérn-5/2 Microlensing GP (`MultiImageMicrolensedDRWKernel` & `fit_multi_image_quad_drw` in `src/gravlens_rubin/drw_model.py`):**
    - Couples $N_{\mathrm{img}} \in \{3, 4\}$ image light curves (`A, B, C, D`) onto a single latent intrinsic DRW source shifted by $\boldsymbol{\Delta t} = (0, \Delta t_{AB}, \Delta t_{AC}, \Delta t_{AD})$ with per-image macro-magnification ratios $r_i = F_i / F_A$, independent per-image Matérn-5/2 stellar-microlensing GPs ($\sigma_{\mu,i}, \tau_\mu$), and per-(band, image) linear drift + mean nuisance columns profiled analytically via GLS (`microlensing_poly_order=1` in both `M1_STATIC_QUAD` and `M2_MICROLENSED_QUAD` so `M1` is strictly nested inside `M2`).
@@ -665,7 +669,7 @@ To isolate the remaining dominant systematic driving the `v1.1.0` joint median (
 | + COSMOGRAIL `SDSS J1335+0118` ($56.0 \pm 5.9\text{ d}$) | `6` | $53.1^{+6.8}_{-6.5}$ | $2.006 \pm 0.059$ | `2.09σ` / `2.89σ` |
 | **Leave-One-Out Without `SDSS J1335+0118`** | **`5`** | **$57.8^{+8.5}_{-7.7}$** | **$2.006 \pm 0.058$** | **`1.12σ` / `1.78σ`** |
 
-This decomposition confirms that the `v1.1.0` low median is driven by the sparse-epoch *Gaia* delay plateau and unmodeled external shear on `SDSS J1335+0118` alone; the remaining 5-lens Southern sample sits within **`1.12σ`** of Planck 2018 ($67.4 \pm 0.5$) and **`1.78σ`** of SH0ES ($73.04 \pm 1.04$).
+This decomposition confirms that the `v1.1.0` low median is driven by the sparse-epoch *Gaia* delay plateau and unmodeled external shear on `SDSS J1335+0118` alone; the remaining 5-lens Southern sample sits within **`1.12σ`** of Planck 2018 ($67.4 \pm 0.5$) and **`1.78σ`** of SH0ES ($73.04 \pm 1.04$). All `45/45` offline `pytest` tests pass.
 
 
 

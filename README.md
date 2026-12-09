@@ -72,6 +72,7 @@ Explore the project in depth through the companion pages below:
 | [**Complete Experimental Results**](docs/RESULTS.md) | Full quantitative logs across all 7 Southern-sky sweeps, quad fits, HST recoveries, and $H_0$ sensitivity tests (Sections 1–13). |
 | [**Follow-Up Candidate Dossiers**](docs/FOLLOWUP_DOSSIERS.md) | Coordinates, photometry, lensing-galaxy residuals, and delay measurements for all `13` Southern candidates. |
 | [**Spectroscopic Observing Package**](docs/OBSERVING_PROPOSAL_TARGETS.md) ([CSV](configs/observing_proposal_targets.csv)) | Proposal-ready slit PAs, Southern visibility windows, target emission lines, and exposure times (`6.00 hr` on-source across `12` active targets). |
+| [**Acronyms & Glossary**](docs/acronyms.md) | Alphabetical plain-English glossary of all astronomy, survey, instrumentation, statistical, and software acronyms used in this repository and paper. |
 
 ---
 

@@ -1,5 +1,9 @@
 # Astrophysics & Statistical Methodology
 
+[← Back to Project Overview](../README.md) · [Results](RESULTS.md) · [Approach & Pipeline](APPROACH.md) · [Acronyms](acronyms.md)
+
+---
+
 This document explains the gravitational-lensing physics, time-series statistics, and hierarchical Bayesian inference underlying the pipeline in `src/gravlens_rubin/`.
 
 ---
@@ -89,6 +93,7 @@ for the full 6-lens (8-delay) clean sample (`3.04σ` from Planck 2018 and `3.73�
 * [Project Overview (README)](../README.md)
 * [Problem Statement & Literature Review](PROBLEM_AND_LITERATURE.md)
 * [Engineering & Pipeline Approach](APPROACH.md)
-* [Complete Experimental Results (Sections 1–12)](RESULTS.md)
+* [Complete Experimental Results (Sections 1–15)](RESULTS.md)
 * [Unconfirmed Follow-Up Dossiers (#1–#13)](FOLLOWUP_DOSSIERS.md)
+* [Acronyms & Glossary](acronyms.md)
 * [Research Note (PDF)](../paper/main.pdf) | [LaTeX Source](../paper/main.tex)

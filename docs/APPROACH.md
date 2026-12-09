@@ -1,6 +1,10 @@
 # Approach & Pipeline Architecture
 
-This project is designed to run with a `<45 MB` local data footprint, querying only public astronomical archives and running all statistical inference in Python (`JAX` + `tinygp`). Rather than downloading terabytes of raw survey pixels, every stage fetches compact catalog rows, small `30" x 30"` FITS cutouts, or targeted light curves on demand.
+[← Back to Project Overview](../README.md) · [Results](RESULTS.md) · [The Science](SCIENCE.md) · [Acronyms](acronyms.md)
+
+---
+
+This project is designed to run with a `<45 MB` local data footprint, querying only public astronomical archives and running all statistical inference in Python (`JAX` + `tinygp` + `astropy`). Rather than downloading terabytes of raw survey pixels, every stage fetches compact catalog rows, small `30" x 30"` FITS cutouts, or targeted light curves on demand.
 
 ---
 
@@ -54,7 +58,7 @@ To extract time delays from sparse, irregularly sampled multi-band light curves 
 
 * **Intrinsic Quasar Variability (`DRW`):** All lensed images share a single latent Damped Random Walk (Ornstein-Uhlenbeck) covariance kernel parameterized by amplitude $\sigma_{\mathrm{DRW}}$ and damping timescale $\tau_{\mathrm{DRW}}$, evaluated at time-shifted coordinates $t_i - \Delta t_i$.
 * **Differential Microlensing (`Matérn-5/2`):** Each image carries an independent, smooth Matérn-5/2 Gaussian process kernel to absorb slow, uncorrelated brightness variations caused by stars in the foreground lens galaxy.
-* **Model Comparison (`M1` vs. `M2`):** For every candidate pair we compare the coupled time-delay model (`M2`) against a zero-delay or uncoupled baseline (`M1`) using the Bayesian Information Criterion ($\Delta\mathrm{BIC}$) and profile-likelihood delay scans across $[-150, +150]\text{ d}$.
+* **Model Comparison (`M1` vs. `M2`):** For every candidate pair we transform positive fluxes to relative magnitudes ($m = -2.5\log_{10} F$) and compare strictly nested static (`M1_STATIC_DRW`) and microlensed (`M2_MICROLENSED`, `microlensing_poly_order=1` in both) models under Restricted Maximum Likelihood (REML) using the Bayesian Information Criterion ($\Delta\mathrm{BIC}$), scanning $\Delta t \in [-600, +600]\text{ d}$ with 11-point local profile-likelihood delay uncertainties.
 * **Four-Image Quad Extension:** For quadruple lenses such as `2M1134-2103`, the same kernel structure conditions all four images (`A`, `B`, `C`, `D`) simultaneously in a single block covariance matrix, solving for all three independent delays ($\Delta t_{AB}$, $\Delta t_{AC}$, $\Delta t_{AD}$) jointly.
 
 ---
@@ -63,10 +67,10 @@ To extract time delays from sparse, irregularly sampled multi-band light curves 
 
 Converting a time delay into $H_0$ requires four physical inputs for each lens:
 
-1. **Lens-Galaxy Astrometry (`src/gravlens_rubin/stamps.py`):** We extract `30" x 30"` Legacy DR10 `griz` FITS cutouts and subtract the quasar PSF components to measure the deflector centroid. When available, we query public *Hubble Space Telescope* (HST) `HAPCut` cutouts via MAST; for example, recovering an **`+83.7σ`** lens galaxy in `PS J2244-0550` from public `WFC3/IR F160W` imaging (Program 17455) at $r_A = 0.591''$, $r_B = 0.443''$.
+1. **Lens-Galaxy Astrometry & Pixel-Level Einstein Rings (`src/gravlens_rubin/hst_astrometry.py`, `src/gravlens_rubin/einstein_ring.py`, `src/gravlens_rubin/stamps.py`):** We extract Legacy DR10 and public *Hubble Space Telescope* (HST) `HAPCut` cutouts via MAST, perform Gaia-anchored multi-Moffat PSF subtraction (`gravlens-rubin fit-hst-astrometry`) with calibrated aperture SNRs (`+18.9` to `+32.9`) and sky-aligned light-profile ellipticities (`q_light`, `PA`), and run pixel-level forward-lensed Sersic Einstein-ring modeling (`gravlens-rubin fit-einstein-rings`) on resolved HST doubles such as `J0504-2446` (`RingSNR = 75.6`).
 2. **Deflector Redshift (`src/gravlens_rubin/lens_photoz.py`):** For lenses lacking a spectroscopic deflector redshift, we estimate $z_d$ from DECam `griz` + `W1` red-sequence colors calibrated against spectroscopic Luminous Red Galaxies, propagating the photo-$z_d$ uncertainty directly into the time-delay distance likelihood.
-3. **Line-of-Sight External Convergence (`src/gravlens_rubin/lens_environment.py`):** Using DESI DR10 Tractor catalogs within a $120''$ aperture around each lens plus control sightlines across the Southern sky (`33` sightlines and `20,750` Tractor sources in total), we measure local galaxy number-count overdensities $N_{120}$ and map them to an external convergence prior $\hat{\kappa}_{\mathrm{ext}}$ (e.g., directly detecting the massive foreground galaxy group around `2M1134-2103` at $N_{120} = 105$, $\hat{\kappa}_{\mathrm{ext}} = +0.241 \pm 0.106$).
-4. **Analytical `EPL + Shear` Mass Solver (`src/gravlens_rubin/lens_mass.py`):** Using the Tessore & Metcalf (2015) analytical power-law deflection equations plus external shear $(\gamma_{\mathrm{ext}}, \phi_{\mathrm{ext}})$, we solve for the Fermat potential difference $\Delta\phi_{ij}(\gamma')$ across each lens and propagate centroid, photo-$z_d$, and $\kappa_{\mathrm{ext}}$ uncertainties into the hierarchical `(H0, mu_gamma')` posterior (`src/gravlens_rubin/cosmology.py`).
+3. **Line-of-Sight External Convergence (`src/gravlens_rubin/lens_environment.py`):** Using DESI DR10 Tractor catalogs within a $120''$ aperture (`z_AB in [12.0, 21.5]`) around each lens plus control sightlines across the Southern sky (`34` sightlines and `21,543` Tractor sources in total), we measure local galaxy number-count overdensities $N_{120}$ calibrated against Millennium Simulation benchmarks (Rusu et al. 2017) to form an external convergence prior $\hat{\kappa}_{\mathrm{ext}}$ (e.g., directly detecting the massive foreground galaxy group around `2M1134-2103` at $N_{120} = 104$, $\hat{\kappa}_{\mathrm{ext}} = +0.182 \pm 0.093$).
+4. **Analytical `EPL + Shear` Mass Solver (`src/gravlens_rubin/lens_mass.py`):** Using the Tessore & Metcalf (2015) analytical power-law deflection equations plus external shear $(\gamma_{\mathrm{ext}}, \phi_{\mathrm{ext}})$ and `astropy.cosmology.FlatLambdaCDM` time-delay distances, we solve for the Fermat potential difference $\Delta\phi_{ij}(\gamma')$ across each lens and propagate centroid, photo-$z_d$, full $3\times 3$ quad delay covariance, and $\kappa_{\mathrm{ext}}$ uncertainties into the two-tier hierarchical `(H0, mu_gamma')` posterior (`src/gravlens_rubin/cosmology.py`).
 
 ---
 
@@ -79,7 +83,7 @@ Converting a time delay into $H_0$ requires four physical inputs for each lens:
 
 ## 6. Verification & Reproducibility
 
-Every core module is covered by deterministic offline tests in `tests/` (`34/34` passing via `uv run pytest -v`), verifying:
+Every core module is covered by deterministic offline tests in `tests/` (`45/45` passing via `uv run pytest -v`), verifying:
 * Synthetic time-delay recovery and `M1`/`M2` BIC separation.
 * Four-image quad GP conditioning and arrival-order consistency.
 * `SIE/EPL + Shear` Fermat potential accuracy and mass-sheet scaling.
@@ -94,6 +98,7 @@ Every core module is covered by deterministic offline tests in `tests/` (`34/34`
 * [Project Overview (README)](../README.md)
 * [Problem Statement & Literature Review](PROBLEM_AND_LITERATURE.md)
 * [Astrophysics & Statistical Methodology](SCIENCE.md)
-* [Complete Experimental Results (Sections 1–12)](RESULTS.md)
+* [Complete Experimental Results (Sections 1–15)](RESULTS.md)
 * [Unconfirmed Follow-Up Dossiers (#1–#13)](FOLLOWUP_DOSSIERS.md)
+* [Acronyms & Glossary](acronyms.md)
 * [Research Note (PDF)](../paper/main.pdf) | [LaTeX Source](../paper/main.tex)
