@@ -1,0 +1,177 @@
+{
+  "repo_path": "C:\\Users\\theda\\.gemini\\antigravity\\scratch\\gravlens-rubin-td",
+  "catalog_checks": {},
+  "bibtex_checks": {
+    "n_bib_entries": 18,
+    "n_cited_keys": 18,
+    "uncited_bib_entries": [],
+    "missing_bib_entries": []
+  },
+  "library_reuse_checks": {
+    "pyproject_found": true,
+    "n_declared_dependencies": 24,
+    "pinned_astro_libraries": {
+      "archive_io": [
+        "astropy",
+        "astroquery"
+      ],
+      "orbital_solar": [],
+      "stats_diff": [
+        "jax",
+        "tinygp"
+      ]
+    },
+    "unpinned_declared_astro_libraries": [],
+    "missing_from_pyproject_imports": [],
+    "reinvented_wheel_flags": [
+      {
+        "rule": "hand_rolled_spherical_sep",
+        "file": "src\\gravlens_rubin\\io_legacy.py",
+        "line": 99,
+        "snippet": "def _angular_sep_arcsec(",
+        "recommended_library": "astropy.coordinates.SkyCoord.separation",
+        "description": "Custom flat-sky angular separation helper detected; prefer `astropy.coordinates.SkyCoord.separation` / `spherical_offsets_to`."
+      },
+      {
+        "rule": "hand_rolled_spherical_sep",
+        "file": "src\\gravlens_rubin\\lens_environment.py",
+        "line": 67,
+        "snippet": "def _angular_sep_arcsec_vec(",
+        "recommended_library": "astropy.coordinates.SkyCoord.separation",
+        "description": "Custom flat-sky angular separation helper detected; prefer `astropy.coordinates.SkyCoord.separation` / `spherical_offsets_to`."
+      },
+      {
+        "rule": "hand_rolled_cosmology_distance",
+        "file": "src\\gravlens_rubin\\lens_mass.py",
+        "line": 80,
+        "snippet": "def comoving_distance_mpc(",
+        "recommended_library": "astropy.cosmology.FlatLambdaCDM",
+        "description": "Custom flat-LambdaCDM distance integral detected; prefer `astropy.cosmology.FlatLambdaCDM` for verified units and edge cases."
+      },
+      {
+        "rule": "hand_rolled_wcs_projection",
+        "file": "src\\gravlens_rubin\\stamps.py",
+        "line": 18,
+        "snippet": "class StampWCS",
+        "recommended_library": "astropy.wcs.WCS",
+        "description": "Custom linear tangent-plane WCS class detected; prefer `astropy.wcs.WCS` (handles SIP distortions, CD/PC matrices, and celestial wraps)."
+      },
+      {
+        "rule": "hand_rolled_spherical_sep",
+        "file": "scripts\\check_prior_discovery.py",
+        "line": 48,
+        "snippet": "def angular_sep_arcsec(",
+        "recommended_library": "astropy.coordinates.SkyCoord.separation",
+        "description": "Custom flat-sky angular separation helper detected; prefer `astropy.coordinates.SkyCoord.separation` / `spherical_offsets_to`."
+      }
+    ]
+  },
+  "static_code_flags": [],
+  "prose_results": [
+    {
+      "flagged_words": [],
+      "flagged_phrases": [],
+      "em_dashes": 11,
+      "sentence_count": 44,
+      "mean_sentence_words": 38.0,
+      "stdev_sentence_words": 28.2,
+      "duplicate_sentences": [],
+      "file_path": "README.md"
+    },
+    {
+      "flagged_words": [
+        [
+          25,
+          "paradigm"
+        ]
+      ],
+      "flagged_phrases": [],
+      "em_dashes": 5,
+      "sentence_count": 140,
+      "mean_sentence_words": 22.5,
+      "stdev_sentence_words": 5.9,
+      "duplicate_sentences": [],
+      "file_path": "docs\\acronyms.md"
+    },
+    {
+      "flagged_words": [],
+      "flagged_phrases": [],
+      "em_dashes": 36,
+      "sentence_count": 32,
+      "mean_sentence_words": 33.0,
+      "stdev_sentence_words": 25.1,
+      "duplicate_sentences": [],
+      "file_path": "docs\\APPROACH.md"
+    },
+    {
+      "flagged_words": [],
+      "flagged_phrases": [],
+      "em_dashes": 51,
+      "sentence_count": 120,
+      "mean_sentence_words": 32.3,
+      "stdev_sentence_words": 35.4,
+      "duplicate_sentences": [],
+      "file_path": "docs\\FOLLOWUP_DOSSIERS.md"
+    },
+    {
+      "flagged_words": [],
+      "flagged_phrases": [],
+      "em_dashes": 53,
+      "sentence_count": 18,
+      "mean_sentence_words": 62.9,
+      "stdev_sentence_words": 76.9,
+      "duplicate_sentences": [],
+      "file_path": "docs\\OBSERVING_PROPOSAL_TARGETS.md"
+    },
+    {
+      "flagged_words": [],
+      "flagged_phrases": [],
+      "em_dashes": 4,
+      "sentence_count": 43,
+      "mean_sentence_words": 23.6,
+      "stdev_sentence_words": 13.3,
+      "duplicate_sentences": [],
+      "file_path": "docs\\PROBLEM_AND_LITERATURE.md"
+    },
+    {
+      "flagged_words": [],
+      "flagged_phrases": [],
+      "em_dashes": 14,
+      "sentence_count": 33,
+      "mean_sentence_words": 31.4,
+      "stdev_sentence_words": 24.7,
+      "duplicate_sentences": [],
+      "file_path": "docs\\RESEARCH_PLAN.md"
+    },
+    {
+      "flagged_words": [],
+      "flagged_phrases": [],
+      "em_dashes": 294,
+      "sentence_count": 234,
+      "mean_sentence_words": 62.0,
+      "stdev_sentence_words": 112.3,
+      "duplicate_sentences": [],
+      "file_path": "docs\\RESULTS.md"
+    },
+    {
+      "flagged_words": [],
+      "flagged_phrases": [],
+      "em_dashes": 8,
+      "sentence_count": 30,
+      "mean_sentence_words": 34.4,
+      "stdev_sentence_words": 18.0,
+      "duplicate_sentences": [],
+      "file_path": "docs\\SCIENCE.md"
+    },
+    {
+      "flagged_words": [],
+      "flagged_phrases": [],
+      "em_dashes": 3,
+      "sentence_count": 100,
+      "mean_sentence_words": 43.0,
+      "stdev_sentence_words": 39.5,
+      "duplicate_sentences": [],
+      "file_path": "paper\\main.tex"
+    }
+  ]
+}

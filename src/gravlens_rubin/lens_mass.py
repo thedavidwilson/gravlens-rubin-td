@@ -11,10 +11,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 
+import numpy as np
 from astropy import constants as const
 from astropy import units as u
 from astropy.cosmology import FlatLambdaCDM
-import numpy as np
 from scipy import optimize
 
 ARCSEC_TO_RAD = float((1.0 * u.arcsec).to_value(u.rad))

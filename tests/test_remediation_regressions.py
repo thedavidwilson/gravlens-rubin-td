@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -12,7 +13,6 @@ from gravlens_rubin.cosmology import (
     _quantiles_from_pdf,
     _rank1_kappa_marginal_loglike,
     evaluate_lens_likelihood_surface,
-    run_hierarchical_h0_inference,
 )
 from gravlens_rubin.drw_model import (
     fit_microlensed_multiband_drw,
@@ -24,8 +24,6 @@ from gravlens_rubin.drw_model import (
 from gravlens_rubin.hst_astrometry import compute_calibrated_aperture_snr
 from gravlens_rubin.lens_environment import select_aperture_galaxies
 from gravlens_rubin.lens_mass import (
-    EPLLensParameters,
-    evaluate_epl_fermat_potential,
     fit_epl_shear_astrometry,
 )
 

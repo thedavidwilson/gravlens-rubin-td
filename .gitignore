@@ -32,3 +32,8 @@ outputs/*
 Thumbs.db
 .vscode/
 .idea/
+
+# Local LLM, JAX, and archive query caches
+data/.llm_cache.sqlite*
+data/.jax_cache/
+data/cache/archive_cache.sqlite*

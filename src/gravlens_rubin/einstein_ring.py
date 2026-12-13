@@ -8,13 +8,14 @@ directly measures (q_mass, PA_mass, gamma_ext, phi_ext) and shrinks the 2-image 
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
-import warnings
 
+import matplotlib
 from astropy.io import fits
 from astropy.wcs import WCS
-import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
@@ -24,9 +25,7 @@ from scipy.signal import fftconvolve
 
 from gravlens_rubin.hst_astrometry import (
     gauss2d_ell,
-    load_gaia_components_sorted,
     moffat2d,
-    pick_best_hst_fits,
 )
 from gravlens_rubin.lens_mass import (
     EPLLensParameters,

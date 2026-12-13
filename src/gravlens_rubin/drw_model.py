@@ -9,7 +9,12 @@ Supports two physical regimes for Gaia DR4 GravLens + Rubin ugrizy light curves:
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
+from pathlib import Path
+
+os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", str(Path("data/.jax_cache").resolve()))
+os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS", "0.5")
 
 import jax
 import jax.numpy as jnp
@@ -319,8 +324,8 @@ def _profile_delay_uncertainty_1d(
             continue
         d_jnp = jnp.asarray(float(d_val))
 
-        def _obj_nuis(p: np.ndarray) -> tuple[float, np.ndarray]:
-            v, g = vg_nuis(jnp.asarray(p), d_jnp)
+        def _obj_nuis(p: np.ndarray, d_arr=d_jnp) -> tuple[float, np.ndarray]:
+            v, g = vg_nuis(jnp.asarray(p), d_arr)
             return float(v), np.asarray(g, dtype=np.float64)
 
         res_p = optimize.minimize(

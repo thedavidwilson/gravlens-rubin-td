@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from astropy.io import fits
+
 import numpy as np
 import pandas as pd
+from astropy.io import fits
 
 from gravlens_rubin.einstein_ring import (
     _build_moffat_psf_kernel,

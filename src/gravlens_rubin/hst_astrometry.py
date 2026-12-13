@@ -7,14 +7,14 @@ correlated empty-aperture + shot-noise + PSF-residual SNR), and 4-image HST quad
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
-import warnings
 
-from astropy.io import fits
-from astropy.wcs import WCS
 import numpy as np
 import pandas as pd
+from astropy.io import fits
+from astropy.wcs import WCS
 from scipy.optimize import least_squares
 
 FILTER_PRIORITY: tuple[str, ...] = (
