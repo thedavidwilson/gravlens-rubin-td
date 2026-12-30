@@ -2,21 +2,32 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-"""Pre-flight check for MPC submissions under the SARC (Singletons and Archival
-Observations Committee) process.
+"""Pre-flight check for MPC archival submissions (effective 11 Dec 2026 policy).
+
+As of December 11, 2026, the Minor Planet Center (MPC) no longer requires
+Singletons and Archival Observations Committee (SARC) review. Instead, the MPC
+only processes observations from publicly available archives if the submitter
+has been verified directly by MPC staff, and prioritizes single submissions of
+scientifically interesting or time-sensitive objects while automated validation
+tools (`archcheck`) are being built.
 
 Reads an ADES PSV (v2022) file and reports:
-1. Which public archive each station code belongs to and who the SARC contact is
-   (contact them BEFORE sending archival data to the MPC).
+1. Which listed public archive each station code belongs to and the MPC
+   direct-verification workflow (submit first for priority single objects, then
+   contact MPC Helpdesk with submission_id; hold large batches / routine
+   single-night tracklets and publish them to Skydex instead).
 2. Whether any rows carry a provID/permID (known object: do not submit).
-3. For Rubin (X05) files: format checks against the Rubin SARC guidance
-   (obsSubID, band, decimals, TAI->UTC 'Z' timestamps, header fields) and the two
-   linkage rules (>=3 nights with >=2 detections 1.2" apart; or TNO rule of >=8
-   observations on >=6 nights within <30 nights).
+3. Tracklet / night-count checks (flagging single-night arcs and multi-object
+   batches that MPC currently cannot manually review).
+4. For Rubin (X05) files: format checks against Rubin guidance (obsSubID, band,
+   decimals, TAI->UTC 'Z' timestamps, header fields) and the two linkage rules
+   (>=3 nights with >=2 detections 1.2" apart; or TNO rule of >=8 observations
+   on >=6 nights within <30 nights).
 
-This does NOT replace Rubin's official checker (`rubin-sarc-check`,
-https://github.com/lsst-ssp/sarc-guidance) or Rubin's SARC submission site
-(https://usdf-rsp-dev.slac.stanford.edu/verify-discovery/). Run those too.
+Docs:
+- https://docs.minorplanetcenter.net/mpc-ops-docs/archival-submissions/how-to-submit-archival-observations/
+- https://docs.minorplanetcenter.net/mpc-ops-docs/archival-submissions/how-archival-observations-are-validated/
+- https://lsst-ssp.github.io/sarc-guidance/
 """
 
 from __future__ import annotations
@@ -36,35 +47,49 @@ try:
 except ImportError:  # Python 3.10 fallback
     UTC = timezone.utc  # noqa: UP017
 
-# Station code -> (archive, SARC contact). Source: MPC SARC documentation
-# (docs.minorplanetcenter.net/mpc-ops-docs/data-and-services/sarc/). Re-check before use.
+# Station code -> archive name (MPC listed publicly available archives, Dec 2026).
+# Source: https://docs.minorplanetcenter.net/mpc-ops-docs/archival-submissions/how-to-submit-archival-observations/
+PUBLIC_ARCHIVES: dict[str, str] = {
+    "W84": "DECam (NOIRLab)",
+    "807": "Cerro Tololo",
+    "645": "SDSS",
+    "X05": "Vera C. Rubin Observatory / LSST",
+    "289": "Nancy Grace Roman Space Telescope",
+    "C57": "TESS",
+    "274": "JWST",
+    "250": "Hubble",
+    "273": "Euclid",
+    "258": "Gaia",
+    "F51": "Pan-STARRS",
+    "F52": "Pan-STARRS",
+    "I41": "ZTF",
+    "C51": "WISE/NEOWISE",
+    "245": "Spitzer",
+    "C58": "NEO Surveyor",
+    "703": "Catalina Sky Survey",
+    "G96": "Catalina Sky Survey",
+    "G83": "Catalina Sky Survey",
+    "I52": "Catalina Sky Survey",
+    "V06": "Catalina Sky Survey",
+    "V00": "Catalina Sky Survey",
+    "T05": "ATLAS",
+    "T08": "ATLAS",
+    "M22": "ATLAS",
+    "R17": "ATLAS",
+    "W68": "ATLAS",
+    "X11": "VLT Survey Telescope (VST)",
+    "I33": "SOAR",
+    "T15": "Gemini North",
+    "I11": "Gemini South",
+    "568": "Mauna Kea",
+    "266": "New Horizons KBO Search (Subaru)",
+    "267": "New Horizons KBO Search (CFHT)",
+}
+
+# Backwards-compatible alias retained for any downstream import.
 SARC_CONTACTS: dict[str, tuple[str, str]] = {
-    "W84": ("DECam (NOIRLab)", "Tyler Linder"),
-    "807": ("Cerro Tololo", "Tyler Linder"),
-    "645": ("SDSS", "Tyler Linder"),
-    "X05": ("Vera Rubin Observatory / LSST", "Rubin X05 SARC guidance (Mario Juric, mjuric@uw.edu)"),
-    "C57": ("TESS", "SARC Chair"),
-    "274": ("JWST", "SARC Chair"),
-    "250": ("Hubble", "SARC Chair"),
-    "273": ("Euclid", "SARC Chair"),
-    "F51": ("Pan-STARRS", "Rob Weryk"),
-    "F52": ("Pan-STARRS", "Rob Weryk"),
-    "I41": ("ZTF", "Joe Masiero"),
-    "C51": ("WISE/NEOWISE", "Joe Masiero"),
-    "245": ("Spitzer", "Joe Masiero"),
-    "C58": ("NEO Surveyor", "Joe Masiero"),
-    "703": ("Catalina Sky Survey", "David Rankin"),
-    "G96": ("Catalina Sky Survey", "David Rankin"),
-    "G83": ("Catalina Sky Survey", "David Rankin"),
-    "T05": ("ATLAS", "Larry Denneau"),
-    "T08": ("ATLAS", "Larry Denneau"),
-    "M22": ("ATLAS", "Larry Denneau"),
-    "R17": ("ATLAS", "Larry Denneau"),
-    "W68": ("ATLAS", "Larry Denneau"),
-    "X11": ("VST", "Marco Micheli"),
-    "I33": ("SOAR", "SARC Chair"),
-    "T15": ("Gemini South", "SARC Chair"),
-    "I11": ("Gemini North", "SARC Chair"),
+    stn: (arch, "MPC Staff Direct Verification (SARC no longer required as of 11 Dec 2026)")
+    for stn, arch in PUBLIC_ARCHIVES.items()
 }
 
 RUBIN_PRODUCT_RE = re.compile(r"^LSST-(DP1-DS|DP1-S|DP2-DS|DP2-S|AP-DS|AP-S)-\d+$")
@@ -105,7 +130,7 @@ def parse_ades_psv(path: Path) -> tuple[dict[str, dict[str, str]], list[dict[str
 
 def _parse_time(s: str) -> datetime | None:
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(UTC)
+        return datetime.fromisoformat(s).astimezone(UTC)
     except ValueError:
         return None
 
@@ -127,7 +152,7 @@ def _decimals(s: str) -> int:
 def analyze_tracklets(
     rows: list[dict[str, str]], night_boundary_utc_hour: float = 16.0
 ) -> dict[str, dict[str, Any]]:
-    """Group rows by trkSub and compute Rubin-style linkage statistics."""
+    """Group rows by trkSub and compute multi-night linkage statistics."""
     groups: dict[str, list[tuple[float, float, float, int]]] = defaultdict(list)
     for r in rows:
         trk = r.get("trkSub") or r.get("provID") or r.get("permID") or "?"
@@ -179,14 +204,22 @@ def check_file(path: Path, night_boundary_utc_hour: float = 16.0) -> dict[str, A
     if not stations:
         mpc = header.get("observatory", {}).get("mpcCode")
         stations = [mpc] if mpc else []
-    contacts = {}
+    archives = {}
     for stn in stations:
-        arch, who = SARC_CONTACTS.get(stn, ("not in checked list", "contact the MPC for guidance"))
-        contacts[stn] = {"archive": arch, "sarc_contact": who}
-        if stn in SARC_CONTACTS:
-            add("ACTION", f"Station {stn} ({arch}) is a SARC archive: contact {who} BEFORE sending to the MPC.")
+        arch = PUBLIC_ARCHIVES.get(stn, "not in built-in archive list")
+        archives[stn] = {
+            "archive": arch,
+            "verification": "MPC staff direct verification (effective 11 Dec 2026; SARC review no longer required)",
+        }
+        if stn in PUBLIC_ARCHIVES:
+            add(
+                "ACTION",
+                f"Station {stn} ({arch}) is a public archive: MPC requires direct submitter verification "
+                "(SARC review is no longer required). Submit only single high-interest/time-sensitive objects "
+                "with UTC mid-exposure times, then contact MPC Helpdesk with submission_id.",
+            )
         else:
-            add("INFO", f"Station {stn} not in the built-in SARC list; check the MPC SARC page.")
+            add("INFO", f"Station {stn} not in built-in public archive list; verify against MPC archival docs.")
 
     known = [r for r in rows if r.get("provID") or r.get("permID")]
     if known:
@@ -194,13 +227,23 @@ def check_file(path: Path, night_boundary_utc_hour: float = 16.0) -> dict[str, A
         add("BLOCK", f"{len(ids)} row-group(s) carry provID/permID (known objects): {', '.join(ids[:6])}. Do not submit known objects.")
 
     tracklets = analyze_tracklets(rows, night_boundary_utc_hour)
+    if len(tracklets) > 1:
+        add(
+            "WARN",
+            f"File contains {len(tracklets)} objects/tracklets. MPC cannot currently review large archival batches; "
+            "prioritize single scientifically interesting objects for MPC and publish batches to Skydex.",
+        )
     for trk, t in tracklets.items():
         if t["single_night"]:
-            add("WARN", f"{trk}: single-night arc ({t['n_obs']} obs). Singleton/single-night tracklets are exactly what SARC reviews; expect scrutiny.")
+            add(
+                "WARN",
+                f"{trk}: single-night arc ({t['n_obs']} obs). Routine single-night archival tracklets are low priority "
+                "at MPC (publish to Skydex; hold MPC Helpdesk inquiry until linked across multiple nights).",
+            )
 
     if "X05" in stations:
         sub = header.get("submitter", {}).get("name", "")
-        if not sub or re.search(r"automated|rubin lsst", sub, re.I):
+        if not sub or re.search(r"automated|rubin lsst", sub, re.IGNORECASE):
             add("BLOCK", f"X05 header submitter name must be your own name/institution (found: '{sub}').")
         if "institution" not in header.get("submitter", {}):
             add("WARN", "X05 header submitter should include an institution.")
@@ -233,14 +276,23 @@ def check_file(path: Path, night_boundary_utc_hour: float = 16.0) -> dict[str, A
                 add("INFO", f"{trk}: meets TNO rule (>=8 obs on >=6 nights within <30 nights).")
             else:
                 add("BLOCK", f"{trk}: meets neither Rubin linkage rule (nights={t['n_nights']}, valid tracklet nights={t['n_valid_tracklet_nights']}, obs={t['n_obs']}).")
-        add("ACTION", "Run Rubin's official checker (rubin-sarc-check) and the SARC submission site; alert-stream (AP-*) non-urgent linkages are on hold per Rubin guidance.")
+        dp2_rows = [r for r in rows if r.get("obsSubID", "").startswith("LSST-DP2-")]
+        if dp2_rows:
+            add(
+                "ACTION",
+                f"Detected {len(dp2_rows)} proprietary Rubin DP2 row(s) (LSST-DP2-*). Per Rubin's 17 Dec 2026 policy, "
+                "publicly sharing DP2 Solar System catalog/ADES measurements (Skydex, GitHub, Zenodo) is permitted ONLY "
+                "after passing https://usdf-rsp-dev.slac.stanford.edu/verify-discovery/ (rubin-sarc-check --sign), and "
+                "approval covers catalog data only—NEVER publicly share proprietary DP2 images/cutouts.",
+            )
+        add("ACTION", "Run rubin-sarc-check locally (and --sign with user approval for X-ADES-SIG:v1); non-urgent AP-* alert-stream linkages are on hold.")
 
     blocking = any(f["level"] == "BLOCK" for f in findings)
-    status = "BLOCKED" if blocking else ("SARC_CONTACT_REQUIRED" if contacts else "REVIEW")
+    status = "BLOCKED" if blocking else ("MPC_VERIFICATION_REQUIRED" if archives else "REVIEW")
     return {
         "file": str(path),
         "n_rows": len(rows),
-        "stations": contacts,
+        "stations": archives,
         "tracklets": tracklets,
         "findings": findings,
         "status": status,
@@ -248,7 +300,7 @@ def check_file(path: Path, night_boundary_utc_hour: float = 16.0) -> dict[str, A
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="SARC readiness pre-check for ADES PSV files.")
+    ap = argparse.ArgumentParser(description="MPC archival submission readiness pre-check for ADES PSV files.")
     ap.add_argument("psv", type=Path, nargs="+", help="ADES PSV file(s)")
     ap.add_argument("--night-boundary-utc-hour", type=float, default=16.0,
                     help="UTC hour separating observing nights (default 16 = Chilean local noon)")

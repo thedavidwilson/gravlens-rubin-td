@@ -35,6 +35,9 @@ jobs:
       - name: Check catalog-to-docs sync
         run: uv run python scripts/check_results_sync.py --repo .
 
+      - name: Check Skydex drafts (short_description <= 120 chars)
+        run: uv run python scripts/check_skydex_drafts.py --repo .
+
       - name: Scan documentation for AI prose tics
         run: |
           uv run python scripts/scan_prose.py README.md
