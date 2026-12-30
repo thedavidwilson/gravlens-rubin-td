@@ -50,6 +50,8 @@ Raw *Gaia* multiplets around quasars suffer heavily from chance alignments with 
 
 Across seven Southern-sky sweeps, this filter selected `167` compact doubles with **`98.2%` extragalactic purity** (only `3` stellar contaminants), blindly recovering **`22` published Southern strongly lensed quasars** and uncovering **`13` unconfirmed high-priority dossiers** (`docs/FOLLOWUP_DOSSIERS.md`).
 
+3. **Archival Photographic Plate Variability Check (`src/gravlens_rubin/plate_variability.py`):** For bright ($R < 20$ or $B < 17$), resolved ($\theta_{AB} \ge 1.5''$) candidates only—skipping faint or sub-arcsecond systems below digitized plate resolution—we measure integrated multi-decade brightness across 1950s–1990s DSS/POSS-I/POSS-II/UKST (`astroquery.skyview`) and Harvard DASCH DR7 (`daschlab`) plates against modern ZTF/Rubin photometry to confirm active quasar variability over static galaxy-galaxy blends. Every plate passes a strict **Plate Timestamp & Filter Integrity Gate** (motivated by *Color Blind Date++* and Skydex `misdated-historical-images` audits) that verifies the plate passband empirically from *Gaia* DR3/DR4 field-star `BP - RP` color slopes, rejects survey-era timestamp mismatches or WCS/defect flags, and caches all archive queries locally via `src/gravlens_rubin/archive_cache.py`.
+
 ---
 
 ## 3. Coupled Multi-Band Gaussian Process Time-Delay Engine

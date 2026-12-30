@@ -42,6 +42,9 @@ roman = [
     "astrocut>=1.5.1",
     "roman-datamodels>=1.2.0",
 ]
+plates = [
+    "daschlab>=0.1.0",
+]
 dev = [
     "pytest>=8.3.0",
     "ruff>=0.7.0",

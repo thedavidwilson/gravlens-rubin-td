@@ -22,12 +22,13 @@ This page lists the astronomy, survey, instrumentation, statistical, and softwar
 | **BIC** | Bayesian Information Criterion | Likelihood-based model-selection score ($\Delta\mathrm{BIC} = 2\Delta\ln\mathcal{L} - \Delta k \ln N$) used to compare coupled lensed time-delay models against uncoupled nulls and static vs. microlensed models. |
 | **BP / RP** | Blue Photometer / Red Photometer | Low-resolution *Gaia* prism spectrophotometers covering blue (`330–680 nm`) and red (`640–1050 nm`) passbands. |
 | **CAOM** | Common Archive Observation Model | STScI MAST standardized metadata catalog queried to discover public *HST* and *JWST* imaging across the 35-target watchlist. |
-| **CDM** | Cold Dark Matter | Standard cosmological dark-matter paradigm tested via Hubble-constant and substructure lensing. |
+| **CDM** | Cold Dark Matter | Standard cosmological model of dark matter, tested via Hubble-constant and substructure lensing. |
 | **CLI** | Command-Line Interface | Terminal interface exposed by `gravlens-rubin` (`typer`) for running screening, GP fitting, HST astrometry, Einstein-ring modeling, $H_0$ inference, and daily Rubin polls. |
 | **CMB** | Cosmic Microwave Background | Relic thermal radiation from the early Universe observed by *Planck*, giving the early-Universe benchmark $H_0 = 67.4 \pm 0.5\text{ km s}^{-1}\text{ Mpc}^{-1}$. |
 | **COSMOGRAIL** | COSmological MOnitoring of GRAvItational Lenses | Long-term optical monitoring program providing reference time delays (including `DES J0407-5006` and `SDSS J1335+0118`) used to benchmark blind *Gaia* recoveries. |
 | **COSMOS** | Cosmic Evolution Survey | Deep equatorial extragalactic field included among the five primary Rubin LSST Deep Drilling Fields. |
 | **CSV** | Comma-Separated Values | Plain-text tabular format used for configuration manifests (`configs/*.csv`) and exported astrometry/observing catalogs. |
+| **DASCH** | Digital Access to a Sky Century @ Harvard | Digitized archive of Harvard College Observatory photographic glass plates (`DR7`, 1885–1992) queried via `daschlab` for bright ($B < 17$) multi-decade quasar variability checks. |
 | **DBSCAN** | Density-Based Spatial Clustering of Applications with Noise | Clustering algorithm used to group nearby lensed-quasar image detections. |
 | **DCR** | Differential Chromatic Refraction | Wavelength- and airmass-dependent shift of a source's apparent position toward the zenith, screened in `astrometry.py` so atmospheric shifts are not mistaken for lensed-image flickering. |
 | **DDF** | Deep Drilling Field | High-cadence, deep Rubin LSST survey fields (`ECDFS`, `COSMOS`, `ELAIS-S1`, `XMM-LSS`, `EDFS`) targeted in early sweeps. |
@@ -36,8 +37,9 @@ This page lists the astronomy, survey, instrumentation, statistical, and softwar
 | **DESI** | Dark Energy Spectroscopic Instrument | Spectroscopic survey and companion Legacy Imaging Surveys (`DR10`) used for deflector photometry, red-sequence photo-$z_d$, and $120''$ galaxy-environment counts. |
 | **DEV** | de Vaucouleurs Profile | Tractor morphological model ($n = 4$ Sérsic profile) characteristic of massive early-type elliptical lensing galaxies in Legacy DR10. |
 | **DPAC** | Data Processing and Analysis Consortium | European scientific consortium responsible for processing and releasing ESA *Gaia* data products, including the DR4 `GravLens` tables. |
-| **DR3 / DR4 / DR10** | Data Release 3 / 4 / 10 | Public survey releases used here: *Gaia* DR3 (parallax/proper-motion hygiene), *Gaia* DR4 (`GravLens` multiplets & 5.5-yr epoch photometry), and DESI Legacy Survey DR10. |
+| **DR3 / DR4 / DR7 / DR10** | Data Release 3 / 4 / 7 / 10 | Public survey releases used here: *Gaia* DR3 (parallax/proper-motion hygiene), *Gaia* DR4 (`GravLens` multiplets & 5.5-yr epoch photometry), Harvard DASCH DR7 (historical photographic plates), and DESI Legacy Survey DR10. |
 | **DRW** | Damped Random Walk | First-order continuous-time stochastic process (Ornstein–Uhlenbeck kernel) modeling intrinsic quasar brightness variations with timescale $\tau_{\mathrm{DRW}}$. |
+| **DSS** | Digitized Sky Survey | Digitized photographic sky atlas (POSS-I, POSS-II, and UKST plates) queried via `astroquery.skyview` for bright ($R < 20$, $\theta_{AB} \ge 1.5''$) multi-decade quasar variability checks. |
 | **ECDFS** | Extended Chandra Deep Field-South | Southern extragalactic field among the five primary Rubin LSST Deep Drilling Fields. |
 | **EDFS** | Euclid Deep Field South | Deep Southern field jointly observed by *Euclid* and Rubin LSST. |
 | **EFOSC2** | ESO Faint Object Spectrograph and Camera v2 | Optical imager and spectrograph on the 3.58-m ESO New Technology Telescope at La Silla. |
@@ -99,6 +101,7 @@ This page lists the astronomy, survey, instrumentation, statistical, and softwar
 | **PID** | Program Identifier | Numerical observing-proposal ID identifying an archival *HST* program (e.g., Snapshot Program `17308`, `17455`). |
 | **PIT** | Probability Integral Transform | Calibration diagnostic testing whether posterior quantiles are uniformly distributed. |
 | **PM** | Proper Motion | Apparent angular motion of a foreground star across the sky, used in *Gaia* DR3 screening to reject Milky Way stellar contaminants. |
+| **POSS** | Palomar Observatory Sky Survey (POSS-I / POSS-II) | Photographic Schmidt-telescope sky surveys (1949–1958 and 1985–2002) used via DSS in `plate_variability.py` for multi-decade AGN brightness checks. |
 | **PS** | Point Source / Pan-STARRS | Unresolved quasar image component or Pan-STARRS survey reference. |
 | **PSF** | Point Spread Function | Two-dimensional image response of a telescope to an unresolved point source, modeled with Moffat profiles to subtract quasar images and reveal lens galaxies. |
 | **Q3C** | Quad Tree Cube | PostgreSQL spatial indexing scheme for fast astronomical cone searches. |
@@ -133,6 +136,7 @@ This page lists the astronomy, survey, instrumentation, statistical, and softwar
 | **TCB** | Barycentric Coordinate Time | Relativistic time coordinate used by *Gaia* DR4 epoch photometry (`epoch + 55197.0 = MJD`). |
 | **TDCOSMO** | Time-Delay COSMOgraphy | International collaboration developing hierarchical Bayesian strong-lensing $H_0$ inference (Birrer et al. 2020) followed in `cosmology.py`. |
 | **TPR** | True-Positive Rate | Fraction of real strongly lensed quasars correctly recovered above threshold. |
+| **UKST** | United Kingdom Schmidt Telescope | Southern-hemisphere Schmidt telescope at Siding Spring Observatory whose photographic plates form the Southern DSS/SERC archive checked in `plate_variability.py`. |
 | **UTC** | Coordinated Universal Time | Standard civil time reference used to timestamp daily `watch-rubin` digests. |
 | **UV** | Ultraviolet | Short-wavelength optical/UV band sensitive to quasar accretion-disk continuum. |
 | **VLT** | Very Large Telescope | Four 8.2-m ESO telescopes at Paranal Observatory (FORS2, MUSE) recommended for faint Southern follow-up dossiers. |
